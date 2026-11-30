@@ -114,6 +114,17 @@ function fmtSavedAt(ts){
   const p = Object.fromEntries(SAVED_AT_FMT.formatToParts(d).map(x => [x.type, x.value]));
   return `${p.day} ${p.month} ${p.year}, ${p.hour}:${p.minute} ${String(p.dayPeriod || "").toUpperCase()}`;
 }
+// "Auto-corrected by system" badge: old -> new values and the date of correction (reconciled_note holds the full wording).
+function sysBadgeHtml(r){
+  if(!r.reconciled_at) return "";
+  const when = new Date(r.reconciled_at).toLocaleDateString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric" });
+  const ch = [];
+  if(r.original_invoice_number && r.original_invoice_number !== r.invoice_number) ch.push(`invoice ${esc(r.original_invoice_number)} → ${esc(r.invoice_number)}`);
+  if(r.original_receipt_date && r.original_receipt_date !== r.receipt_date) ch.push(`date ${esc(fmtDate(r.original_receipt_date))} → ${esc(fmtDate(r.receipt_date))}`);
+  if(r.original_quantity != null && Number(r.original_quantity) !== Number(r.quantity_received)) ch.push(`quantity ${esc(fmt(r.original_quantity))} → ${esc(fmt(r.quantity_received))}`);
+  const label = r.system_generated ? "Added by system" : "Auto-corrected by system";
+  return `<div><span class="pill pill-warn" title="${esc(r.reconciled_note || "")}">⚙ ${label}</span></div><div style="font-size:11px;color:var(--ink-soft)">${ch.join("; ")}${ch.length ? " · " : ""}corrected ${when}</div>`;
+}
 function savedAtHtml(ts){ return ts ? `<span class="saved-at" title="Last saved or edited (Pakistan time)">${esc(fmtSavedAt(ts))}</span>` : `<span class="saved-at">—</span>`; }
 
 /* ===================== AUTH ===================== */
@@ -892,7 +903,7 @@ async function loadReceiptsTable(schoolIds){
   // own - school_receipts_select already limits rows to what this person
   // can see, which is exactly what an unnarrowed schoolIds list means anyway.
   let q = sb.from("school_receipts")
-    .select("id, receipt_date, original_receipt_date, quantity_received, invoice_number, invoice_flag, invoice_flag_note, collected_by, remarks, status, created_at, updated_at, school_id, product_id, schools(emis_code, school_name, markaz_id), products(product_name, unit_name)")
+    .select("id, receipt_date, original_receipt_date, original_invoice_number, original_quantity, reconciled_at, reconciled_note, system_generated, quantity_received, invoice_number, invoice_flag, invoice_flag_note, collected_by, remarks, status, created_at, updated_at, school_id, product_id, schools(emis_code, school_name, markaz_id), products(product_name, unit_name)")
     .eq("status", "active");
   if(schoolIds.length <= 150) q = q.in("school_id", schoolIds);
   const { data, error } = await q.order("receipt_date", { ascending: false });
@@ -940,7 +951,7 @@ function renderReceiptRows(schoolIds){
       <td>${fmt(r.quantity_received)} ${esc(r.products?.unit_name || "")}</td>
       <td>${esc(r.invoice_number) || "—"}${r.invoice_flag ? ` <span class="pill pill-warn" title="${esc((r.invoice_flag_note || "") + " - Edit this entry to correct the invoice number.")}">⚠ Flagged: ${r.invoice_flag === "other_school" ? "also used at another school" : r.invoice_flag === "duplicate" ? "duplicate entry" : "different details on file"}</span>` : ""}</td>
       <td>${esc(r.collected_by) || "—"}</td>
-      <td>${esc(r.remarks) || "—"}</td>
+      <td>${esc(r.remarks) || "—"}${sysBadgeHtml(r)}</td>
       <td>${savedAtHtml(r.updated_at)}</td>
       <td>${(window.smpLocks && smpLocks.through(r.product_id, "inventory", r.receipt_date))
         ? `<span class="pill pill-warn" title="${esc(smpLocks.message(r.products?.product_name, "inventory", smpLocks.through(r.product_id, "inventory", r.receipt_date)))}">🔒 Locked</span>`
@@ -966,17 +977,17 @@ function downloadReceiptHistory(full){
   try{
     const dmy = d => { if(!d) return ""; const q = String(d).slice(0, 10).split("-"); return q.length === 3 ? `${q[2]}-${q[1]}-${q[0]}` : String(d); };
     const stamp = d => d ? new Date(d).toLocaleString("en-GB", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric", hour12: true, hour: "2-digit", minute: "2-digit" }) : "";
-    const header = ["Receipt date","Date originally entered as","Wing","Tehsil","Markaz","EMIS Code","School","Product","Quantity","Unit","Invoice #","Flag","Flag note","Collected by","Remarks","Entered on","Last saved"];
+    const header = ["Receipt date","Date originally entered as","Wing","Tehsil","Markaz","EMIS Code","School","Product","Quantity","Unit","Invoice #","Flag","Flag note","Collected by","Remarks","System correction","Entered on","Last saved"];
     const body = rows.map(r => {
       const sc = r.schools, mk = cache.markaz.find(m => m.id === sc?.markaz_id), full_sc = cache.schools.find(x => x.id === r.school_id);
       return [dmy(r.receipt_date), r.original_receipt_date && r.original_receipt_date !== r.receipt_date ? dmy(r.original_receipt_date) : "",
         full_sc?.wing || "", mk?.tehsil || "", mk?.name || "", sc?.emis_code || "", sc?.school_name || "", r.products?.product_name || "",
         Number(r.quantity_received) || 0, r.products?.unit_name || "", r.invoice_number || "", r.invoice_flag || "", r.invoice_flag_note || "",
-        r.collected_by || "", r.remarks || "", stamp(r.created_at), stamp(r.updated_at)];
+        r.collected_by || "", r.remarks || "", r.reconciled_at ? (r.reconciled_note || "Auto-corrected by system") + " (" + stamp(r.reconciled_at) + ")" : "", stamp(r.created_at), stamp(r.updated_at)];
     });
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
-    ws["!cols"] = [14,16,8,14,20,12,34,12,10,8,20,14,40,18,30,20,20].map(w => ({ wch: w }));
+    ws["!cols"] = [14,16,8,14,20,12,34,12,10,8,20,14,40,18,30,40,20,20].map(w => ({ wch: w }));
     ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s:{r:0,c:0}, e:{r:body.length,c:header.length-1} }) };
     XLSX.utils.book_append_sheet(wb, ws, "Inventory history");
     const pl = !full && receiptFilter.product ? ((cache.products.find(x => x.id === receiptFilter.product) || {}).product_name || "product") : "all-products";
