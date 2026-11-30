@@ -101,6 +101,8 @@ function sortSchoolsStandard(schools){
 
 function esc(s){ return (s===null||s===undefined) ? "" : String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmt(n){ return Number(n||0).toLocaleString(undefined,{maximumFractionDigits:2}); }
+// Stock remaining for days = remaining stock / total enrolment of the school (one pack per child per day). "—" when enrolment is unknown.
+function daysText(remaining, enrollment){ const e = Number(enrollment || 0); return e > 0 ? (Math.round(Number(remaining || 0) / e * 10) / 10).toLocaleString(undefined,{maximumFractionDigits:1}) : "—"; }
 
 /* Last saved / edited time, shown in Pakistan time (Asia/Karachi) in 12-hour format, e.g. "21 October 2026, 05:40 PM".
    The value is the database's own updated_at (stamped by the server on save and on every edit), not the user's device clock.
@@ -179,7 +181,7 @@ async function loadRefData(){
   const markazQuery = scopeMarkazQuery(sb.from("markaz").select("id,name,district,tehsil").eq("active", true).order("name"));
   // markaz!inner is always joined so the TR tehsil/wing scope can filter on it.
   const schoolsQuery = scopeSchoolsQuery(
-    sb.from("schools").select("id,school_name,emis_code,markaz_id,wing,markaz!inner(tehsil)").eq("active", true)
+    sb.from("schools").select("id,school_name,emis_code,markaz_id,wing,enrollment,markaz!inner(tehsil)").eq("active", true)
   );
   const [{ data: markaz }, { data: schools }, { data: products }] = await Promise.all([
     markazQuery,
@@ -589,15 +591,16 @@ function renderSchoolsSummary(visibleSchoolIds, grid, scheduled){
   const grp = p => (p.product_name || "").toLowerCase().includes("milk") ? "col-group-milk" : "col-group-biscuit";
   head.innerHTML = `<tr>
       <th rowspan="2">Sr#</th><th rowspan="2">Markaz</th><th rowspan="2">EMIS</th><th rowspan="2">School</th>
-      ${shown.map(p => `<th colspan="4" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
+      ${shown.map(p => `<th colspan="5" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
       <th rowspan="2">${scheduled.length ? "Status" : ""}</th>
     </tr><tr>
-      ${shown.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumption</th><th class="${grp(p)}">Remaining</th>`).join("")}
+      ${shown.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumption</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)}">Stock remaining for days</th>`).join("")}
     </tr>`;
-  const colspan = 5 + shown.length * 4;
+  const colspan = 5 + shown.length * 5;
   if(!schools.length){ body.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--ink-soft)">No schools match this filter.</td></tr>`; foot.innerHTML = ""; return; }
 
   const totals = shown.map(() => ({ opening: 0, received: 0, consumed: 0, remaining: 0 }));
+  const enrollTotal = schools.reduce((a, x) => a + Number(x.enrollment || 0), 0);
   let entered = 0;
   body.innerHTML = schools.map((s, i) => {
     const markazName = cache.markaz.find(m => m.id === s.markaz_id)?.name || "—";
@@ -607,14 +610,14 @@ function renderSchoolsSummary(visibleSchoolIds, grid, scheduled){
       totals[pi].opening += Number(g.opening); totals[pi].received += Number(g.received);
       totals[pi].consumed += Number(g.consumed); totals[pi].remaining += Number(g.remaining);
       if(scheduled.some(sp => sp.id === p.id) && Number(g.consumed) > 0) didEnter = true;
-      return `<td class="${grp(p)}">${fmt(g.opening)}</td><td class="${grp(p)}">${fmt(g.received)}</td><td class="${grp(p)}"><b>${fmt(g.consumed)}</b></td><td class="${grp(p)}">${fmt(g.remaining)}</td>`;
+      return `<td class="${grp(p)}">${fmt(g.opening)}</td><td class="${grp(p)}">${fmt(g.received)}</td><td class="${grp(p)}"><b>${fmt(g.consumed)}</b></td><td class="${grp(p)}">${fmt(g.remaining)}</td><td class="${grp(p)}">${daysText(g.remaining, s.enrollment)}</td>`;
     }).join("");
     if(didEnter) entered++;
     const status = scheduled.length ? (didEnter ? '<span class="pill pill-ok">✓ Entered</span>' : '<span class="pill pill-warn">Not entered</span>') : "";
     return `<tr><td>${i + 1}</td><td>${esc(markazName)}</td><td>${esc(s.emis_code)}</td><td>${esc(s.school_name)}</td>${cells}<td>${status}</td></tr>`;
   }).join("");
   foot.innerHTML = `<tr style="font-weight:700;"><td colspan="4">Total - ${schools.length} school${schools.length === 1 ? "" : "s"}</td>
-    ${totals.map(t => `<td>${fmt(t.opening)}</td><td>${fmt(t.received)}</td><td>${fmt(t.consumed)}</td><td>${fmt(t.remaining)}</td>`).join("")}
+    ${totals.map(t => `<td>${fmt(t.opening)}</td><td>${fmt(t.received)}</td><td>${fmt(t.consumed)}</td><td>${fmt(t.remaining)}</td><td>${daysText(t.remaining, enrollTotal)}</td>`).join("")}
     <td>${scheduled.length ? `${entered} of ${schools.length} entered` : ""}</td></tr>`;
 }
 
@@ -651,12 +654,12 @@ function renderEntryGrid(visibleSchoolIds, grid, scheduled){
   const grp = p => (p.product_name || "").toLowerCase().includes("milk") ? "col-group-milk" : "col-group-biscuit";
   head.innerHTML = `<tr>
       <th rowspan="2">Sr#</th><th rowspan="2">Markaz</th><th rowspan="2">EMIS</th><th rowspan="2">School</th>
-      ${scheduled.map(p => `<th colspan="4" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
+      ${scheduled.map(p => `<th colspan="5" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
       <th rowspan="2">Last saved</th><th rowspan="2">Action</th>
     </tr><tr>
-      ${scheduled.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumed</th><th class="${grp(p)}">Remaining</th>`).join("")}
+      ${scheduled.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumed</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)}">Stock remaining for days</th>`).join("")}
     </tr>`;
-  const colspan = 6 + scheduled.length * 4;
+  const colspan = 6 + scheduled.length * 5;
   if(!schools.length){ body.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--ink-soft)">No schools match this filter.</td></tr>`; foot.innerHTML = ""; return; }
 
   body.innerHTML = schools.map((s, i) => {
@@ -678,7 +681,8 @@ function renderEntryGrid(visibleSchoolIds, grid, scheduled){
           <button type="button" class="link-btn danger delete-consumed-btn" data-school="${s.id}" data-product="${p.id}" style="display:${consumed > 0 ? "inline" : "none"};">Delete</button>
           ${waChipHtml(s.id, p.id)}
         </td>
-        <td class="${cls}" id="rem-${s.id}-${p.id}">${fmt(g.remaining)}</td>`;
+        <td class="${cls}" id="rem-${s.id}-${p.id}">${fmt(g.remaining)}</td>
+        <td class="${cls}" id="days-${s.id}-${p.id}">${daysText(g.remaining, s.enrollment)}</td>`;
     }).join("");
     return `<tr data-row-school="${s.id}"><td>${i + 1}</td><td>${esc(markazName)}</td><td>${esc(s.emis_code)}</td><td>${esc(s.school_name)}</td>${cells}
       <td id="sv-${s.id}">${savedAtHtml(gridSavedAt[s.id])}</td>
@@ -717,6 +721,7 @@ function refreshGridTotals(){
   const foot = document.querySelector("#summaryTable tfoot"), body = document.querySelector("#summaryTable tbody");
   if(!foot || !body) return;
   const rows = [...body.querySelectorAll("tr[data-row-school]")];
+  const enrollTotal = rows.reduce((a, tr) => a + Number(cache.schools.find(x => x.id === tr.dataset.rowSchool)?.enrollment || 0), 0);
   const totals = gridScheduled.map(p => {
     const t = { opening: 0, received: 0, consumed: 0, remaining: 0 };
     body.querySelectorAll(`.consumed-input[data-product="${p.id}"]`).forEach(inp => {
@@ -727,7 +732,7 @@ function refreshGridTotals(){
   });
   const entered = rows.filter(tr => [...tr.querySelectorAll(".consumed-input")].some(inp => Number(inp.dataset.saved) > 0)).length;
   foot.innerHTML = `<tr style="font-weight:700;"><td colspan="4">Total - ${rows.length} school${rows.length === 1 ? "" : "s"}</td>
-    ${totals.map(t => `<td>${fmt(t.opening)}</td><td>${fmt(t.received)}</td><td>${fmt(t.consumed)}</td><td>${fmt(t.remaining)}</td>`).join("")}
+    ${totals.map(t => `<td>${fmt(t.opening)}</td><td>${fmt(t.received)}</td><td>${fmt(t.consumed)}</td><td>${fmt(t.remaining)}</td><td>${daysText(t.remaining, enrollTotal)}</td>`).join("")}
     <td></td><td>${entered} of ${rows.length} entered</td></tr>`;
 }
 
@@ -827,6 +832,8 @@ async function saveGridCell(inp){
     inp.parentElement.querySelector(".wa-chip")?.remove();
     const remCell = document.getElementById(`rem-${inp.dataset.school}-${inp.dataset.product}`);
     if(remCell) remCell.textContent = fmt(Number(inp.dataset.opening || 0) + Number(inp.dataset.received || 0) - qty);
+    const dCell = document.getElementById(`days-${inp.dataset.school}-${inp.dataset.product}`);
+    if(dCell) dCell.textContent = daysText(Number(inp.dataset.opening || 0) + Number(inp.dataset.received || 0) - qty, cache.schools.find(x => x.id === inp.dataset.school)?.enrollment);
     const del = inp.parentElement.querySelector(".delete-consumed-btn");
     if(del) del.style.display = qty > 0 ? "inline" : "none";
     return true;
@@ -849,6 +856,8 @@ async function handleGridDelete(btn){
     inp.value = ""; inp.dataset.saved = 0;
     const remCell = document.getElementById(`rem-${schoolId}-${productId}`);
     if(remCell) remCell.textContent = fmt(Number(inp.dataset.opening || 0) + Number(inp.dataset.received || 0));
+    const dCell = document.getElementById(`days-${schoolId}-${productId}`);
+    if(dCell) dCell.textContent = daysText(Number(inp.dataset.opening || 0) + Number(inp.dataset.received || 0), cache.schools.find(x => x.id === schoolId)?.enrollment);
     const ind = document.getElementById(`ind-${schoolId}-${productId}`); ind.className = "save-indicator"; ind.textContent = "";
     btn.style.display = "none";
     const tr = btn.closest("tr");
