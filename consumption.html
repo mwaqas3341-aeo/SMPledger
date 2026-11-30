@@ -438,6 +438,10 @@ async function renderConsumption(){
   histFrom = selectedDate < daysAgoStr(29) ? selectedDate : daysAgoStr(29);
   content.innerHTML = `
     <style>
+      /* Narrow columns: the long header and the timestamp wrap onto several lines instead of stretching the table. */
+      #summaryTable thead th.days-col{ white-space:normal; width:78px; min-width:70px; line-height:1.2; }
+      #summaryTable thead th.saved-col{ white-space:normal; width:88px; min-width:80px; }
+      #summaryTable .saved-at{ white-space:normal; display:inline-block; width:84px; line-height:1.25; }
 .cx-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
 .cx-head h3{margin:0;}
 .cx-btn{border:0;cursor:pointer;font-weight:800;font-size:15px;letter-spacing:.3px;color:#fff;padding:12px 26px;border-radius:999px;
@@ -594,7 +598,7 @@ function renderSchoolsSummary(visibleSchoolIds, grid, scheduled){
       ${shown.map(p => `<th colspan="5" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
       <th rowspan="2">${scheduled.length ? "Status" : ""}</th>
     </tr><tr>
-      ${shown.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumption</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)}">Stock remaining for days</th>`).join("")}
+      ${shown.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumption</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)} days-col">Stock remaining for days</th>`).join("")}
     </tr>`;
   const colspan = 5 + shown.length * 5;
   if(!schools.length){ body.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--ink-soft)">No schools match this filter.</td></tr>`; foot.innerHTML = ""; return; }
@@ -655,9 +659,9 @@ function renderEntryGrid(visibleSchoolIds, grid, scheduled){
   head.innerHTML = `<tr>
       <th rowspan="2">Sr#</th><th rowspan="2">Markaz</th><th rowspan="2">EMIS</th><th rowspan="2">School</th>
       ${scheduled.map(p => `<th colspan="5" class="${grp(p)}">${esc(p.product_name)}</th>`).join("")}
-      <th rowspan="2">Last saved</th><th rowspan="2">Action</th>
+      <th rowspan="2" class="saved-col">Last saved</th><th rowspan="2">Action</th>
     </tr><tr>
-      ${scheduled.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumed</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)}">Stock remaining for days</th>`).join("")}
+      ${scheduled.map(p => `<th class="${grp(p)}">Opening</th><th class="${grp(p)}">Received</th><th class="${grp(p)}">Consumed</th><th class="${grp(p)}">Remaining</th><th class="${grp(p)} days-col">Stock remaining for days</th>`).join("")}
     </tr>`;
   const colspan = 6 + scheduled.length * 5;
   if(!schools.length){ body.innerHTML = `<tr><td colspan="${colspan}" style="color:var(--ink-soft)">No schools match this filter.</td></tr>`; foot.innerHTML = ""; return; }
