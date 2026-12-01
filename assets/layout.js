@@ -22,6 +22,7 @@ const SMP_NAV = [
       { href: "report-generation.html", label: "Reports & Demand" },
       { href: "daily-update.html", label: "Daily SMP Update" },
       { href: "report-comparison.html", label: "Company vs AEO vs Head Teacher Comparison", roles: ["admin", "super_admin", "tr"] },
+      { href: "auto-settlement.html",   label: "Auto-settlement Report", roles: ["admin", "super_admin"] },
       { href: "admin.html",             label: "Admin Panel", roles: ["admin", "super_admin"] },
     ],
   },
