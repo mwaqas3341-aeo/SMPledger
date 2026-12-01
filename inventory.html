@@ -378,7 +378,7 @@ async function renderMyReceiptsBody(visibleSchoolIds){
       <p class="sub">Deliveries recorded here that the head teacher has not yet entered as received on the SMP app. Head teachers should be asked to add them. An entry leaves this list by itself once it appears on SMP.</p>
       <div class="actions-row" style="margin-bottom:8px;"><button class="btn-export" type="button" id="headInvDl">Download Excel</button> <span class="sub" id="headInvCount"></span></div>
       <p class="sub" id="headInvSync"></p>
-      <p class="sub" style="background:#eff6ff;border-radius:8px;padding:8px 12px;"><b>Note:</b> Biscuit inventory issues up to 16 October are not displayed because each school's overall totals (company, AEO and head teacher) were matched.</p>
+      <p class="sub" style="background:#eff6ff;border-radius:8px;padding:8px 12px;"><b>Note:</b> Inventory issued up to 16 October is not displayed because each school's overall totals (company, AEO and head teacher) were matched. Entries already settled or corrected by an admin or by the system, and entries the head teacher reported under a different invoice number, are not listed here either (see the Auto-settlement report for those).</p>
       <div class="table-wrap" style="max-height:340px;overflow:auto;"><table id="headInvTable"><thead><tr>
         <th>Date</th><th>Markaz</th><th>EMIS</th><th>School</th><th>Product</th><th>Qty (AEO)</th><th>Invoice #</th><th>Remarks</th>
       </tr></thead><tbody><tr><td colspan="8" style="color:var(--ink-soft)">Loading…</td></tr></tbody></table></div>
@@ -424,6 +424,8 @@ async function renderMyReceiptsBody(visibleSchoolIds){
 
 // ---- AEO-entered inventory that the head teacher has not reported on SMP ----
 let headInvAll = [], headInvRows = [];
+const HEAD_INV_CUTOFF = "2026-10-16";
+const normInv = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/O/g, "0");   // same rule as fn_norm_invoice
 async function loadHeadInv(schoolIds){
   const card = document.getElementById("headInvCard");
   if(!card) return;
@@ -444,7 +446,33 @@ async function loadHeadInv(schoolIds){
       if(!data || data.length < 1000) break;
     }
     const sById = Object.fromEntries(cache.schools.map(x => [x.id, x])), pById = Object.fromEntries(cache.products.map(x => [x.id, x]));
-    headInvAll = out.filter(r => sById[r.school_id]).map(r => ({ ...r, school: sById[r.school_id], product: pById[r.product_id] }));
+    // 1) Receipts the system or an admin already settled/corrected (reconciled_at set) are not "unreported" - they are handled in settlement.
+    const rec = new Set();
+    for(let start = 0; ; start += 1000){
+      const { data, error } = await sb.from("school_receipts").select("school_id, product_id, invoice_number").eq("status", "active").not("reconciled_at", "is", null).range(start, start + 999);
+      if(error) throw error;
+      (data || []).forEach(x => rec.add(x.school_id + "|" + x.product_id + "|" + normInv(x.invoice_number)));
+      if(!data || data.length < 1000) break;
+    }
+    // 2) Head teacher figures that carry no matching invoice (typed a wrong number): the head teacher DID report, so the entry is not "unreported".
+    const heads = [];
+    for(let start = 0; ; start += 1000){
+      const { data, error } = await sb.from("v_three_way_comparison").select("school_id, product_id, head_qty, head_date")
+        .eq("three_way_status", "Head teacher only").is("decision_id", null).range(start, start + 999);
+      if(error) throw error;
+      heads.push(...(data || []));
+      if(!data || data.length < 1000) break;
+    }
+    const dOfR = r => r.delivery_date || r.invoice_date || "";
+    const near = (a, b) => !!a && !!b && Math.abs((new Date(a) - new Date(b)) / 86400000) <= 3;
+    const same = (h, l) => h.school_id === l.school_id && h.product_id === l.product_id && Number(h.head_qty) === Number(l.aeo_qty) && near(h.head_date, dOfR(l));
+    const visible = out.filter(r => sById[r.school_id]);
+    const reportedUnderOtherNumber = l => { const c = heads.filter(h => same(h, l)); return c.length === 1 && visible.filter(x => same(c[0], x)).length === 1; };
+    headInvAll = visible
+      .filter(r => dOfR(r) > HEAD_INV_CUTOFF)                                                         // up to 16 Oct: school totals were matched
+      .filter(r => !rec.has(r.school_id + "|" + r.product_id + "|" + normInv(r.aeo_invoice_number || r.invoice_number)))
+      .filter(r => !reportedUnderOtherNumber(r))
+      .map(r => ({ ...r, school: sById[r.school_id], product: pById[r.product_id] }));
     card.style.display = "";
     renderHeadInv();
   }catch(e){
