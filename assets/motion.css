@@ -1,0 +1,57 @@
+/* SMP Ledger - soft motion + palette layer (loaded after styles.css). Presentation only: no layout or data logic.
+   Everything here is switched off for people who have "reduce motion" turned on. */
+:root{
+  --radius:10px;
+  --shadow-soft:0 1px 2px rgba(16,40,28,.06), 0 6px 18px rgba(16,40,28,.06);
+  --ease:cubic-bezier(.22,.7,.25,1);
+}
+/* palettes (chosen from the topbar, remembered on this device) */
+html[data-palette="brass"]{ --navy:#3f6b57; --navy-dark:#2c4a3c; --gold:#c9a227; --paper:#f1f4f0; --line:#d8e1d9; }
+html[data-palette="terracotta"]{ --navy:#9a4a2f; --navy-dark:#6e301c; --gold:#c18a1a; --paper:#f7f2ee; --line:#e6d9d0; --slate:#6b4a3c; }
+html[data-palette="ocean"]{ --navy:#1f5a8a; --navy-dark:#143a5a; --gold:#c9a227; --paper:#f1f5f9; --line:#d6e0ea; --slate:#3f5a72; }
+
+body{ animation:smpFade .22s var(--ease) both; }
+@keyframes smpFade{ from{opacity:0} to{opacity:1} }
+@keyframes smpRise{ from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:none} }
+@keyframes smpPop{ from{opacity:0; transform:translateY(10px) scale(.985)} to{opacity:1; transform:none} }
+
+/* cards and tiles rise in when a screen or section is drawn */
+.card, .stat, .menu-card{ border-radius:var(--radius); box-shadow:var(--shadow-soft); animation:smpRise .26s var(--ease) both; }
+.menu-card{ transition:transform .16s var(--ease), box-shadow .16s var(--ease); }
+.menu-card:hover{ transform:translateY(-2px); box-shadow:0 2px 4px rgba(16,40,28,.08), 0 12px 26px rgba(16,40,28,.10); }
+
+/* result rows appear one after another (first 24 rows only, so long tables stay fast) */
+.table-wrap tbody tr:nth-child(-n+24){ animation:smpRise .24s var(--ease) both; }
+.table-wrap tbody tr:nth-child(2){animation-delay:.02s} .table-wrap tbody tr:nth-child(3){animation-delay:.04s}
+.table-wrap tbody tr:nth-child(4){animation-delay:.06s} .table-wrap tbody tr:nth-child(5){animation-delay:.08s}
+.table-wrap tbody tr:nth-child(6){animation-delay:.10s} .table-wrap tbody tr:nth-child(7){animation-delay:.12s}
+.table-wrap tbody tr:nth-child(8){animation-delay:.14s} .table-wrap tbody tr:nth-child(9){animation-delay:.16s}
+.table-wrap tbody tr:nth-child(10){animation-delay:.18s} .table-wrap tbody tr:nth-child(n+11){animation-delay:.20s}
+.table-wrap tbody tr{ transition:background-color .12s ease; }
+
+/* buttons, pills, form fields */
+button, .btn-primary, .btn-secondary, .btn-export, .pill{ transition:background-color .15s ease, color .15s ease, box-shadow .15s ease, transform .12s ease, border-color .15s ease; }
+.btn-primary:hover{ box-shadow:0 4px 12px rgba(14,91,60,.28); transform:translateY(-1px); }
+.btn-primary:active, .btn-secondary:active{ transform:none; box-shadow:none; }
+input, select, textarea{ border-radius:8px; transition:border-color .15s ease, box-shadow .15s ease; }
+input:focus, select:focus, textarea:focus{ box-shadow:0 0 0 3px rgba(14,91,60,.14); }
+.pill{ border-radius:999px; }
+
+/* sidebar: smooth hover, the active page gets a gold marker */
+#sidebarNav a.sn-link, #sidebarNav button.sn-group{ transition:background-color .15s ease, color .15s ease, transform .15s var(--ease); position:relative; border-radius:8px; }
+#sidebarNav a.sn-link:hover{ transform:translateX(2px); }
+#sidebarNav a.sn-link.active::before{ content:""; position:absolute; left:-10px; top:20%; bottom:20%; width:4px; border-radius:0 4px 4px 0; background:var(--gold); animation:smpFade .25s ease both; }
+#sidebarNav .sn-subnav{ animation:smpRise .2s var(--ease) both; }
+
+/* dialogs and toasts */
+.modal-overlay{ animation:smpFade .16s ease both; }
+.modal-box{ border-radius:calc(var(--radius) + 2px); animation:smpPop .22s var(--ease) both; }
+.toast{ animation:smpRise .22s var(--ease) both; }
+
+/* topbar palette picker */
+#smpPalette{ width:auto; padding:5px 8px; font-size:12px; border-radius:999px; border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.12); color:#fff; cursor:pointer; }
+#smpPalette option{ color:#1b241f; }
+
+@media (prefers-reduced-motion: reduce){
+  *, *::before, *::after{ animation:none !important; transition:none !important; }
+}
