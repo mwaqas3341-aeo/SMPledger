@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto-settlement Report — School Meal Program</title>
+<script src="assets/safety.js?v=20261015a"></script>
+<script src="assets/layout.js?v=20261119a"></script>
+<script src="assets/config.js?v=20261015a"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<link rel="stylesheet" href="assets/styles.css?v=20261103a" />
+<style>
+  .as-bar{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-bottom:10px}
+  .as-bar > div{min-width:130px}.as-bar input,.as-bar select{width:100%}
+  .as-table td,.as-table th{font-size:12.5px;vertical-align:top}
+  .as-cell b{display:block}.as-cell span{color:var(--ink-soft)}
+  .as-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+  .as-chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}
+  .as-chip.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+  .as-tabs{display:flex;gap:6px;margin-bottom:12px}
+  .as-sys{color:#7a3e00;font-weight:600}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <div class="brand"><div><div class="eyebrow">SMP · Punjab SED</div><h2>Auto-settlement Report</h2></div><a class="home-link" href="dashboard.html">&larr; Dashboard</a></div>
+    <div class="right"><div class="who" id="whoBox">&mdash;</div><button class="btn-secondary" id="signOutBtn" type="button">Sign out</button></div>
+  </div>
+  <div id="content"></div>
+</div>
+<div class="toast-area" id="toastArea"></div>
+<script>
+/* Admin-only. Reads the live three-way classification (v_three_way_engine) and the engine audit log. Nothing here edits an original
+   record: "Run now" only logs findings and adds missing AEO entries (clearly marked system-generated) from 16 Nov onward. */
+const sb = supabase.createClient(SMP_CONFIG.SUPABASE_URL, SMP_CONFIG.SUPABASE_ANON_KEY);
+let rows = [], logRows = [], tab = "report", statusSel = new Set(), showMatched = false;
+const STATUSES = ["Fully Matched","AEO Entry Missing","System-Generated AEO Entry","Head Teacher Invoice Error","AEO Invoice Error","Quantity Mismatch","Date Mismatch","Duplicate Invoice","Multiple Possible Matches","Pending Verification","Unmatched Company Record","Unmatched Head Teacher Record"];
+function toast(msg, kind){ const el = document.createElement("div"); el.className = "toast " + (kind === "bad" ? "bad" : "ok"); el.textContent = msg; document.getElementById("toastArea").appendChild(el); setTimeout(() => el.remove(), 5000); }
+function esc(s){ return (s===null||s===undefined) ? "" : String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+const fq = n => n === null || n === undefined ? "—" : Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const fd = d => { if(!d) return "—"; const q = String(d).slice(0, 10).split("-"); return q.length === 3 ? `${q[2]}-${q[1]}-${q[0]}` : d; };
+const uniq = a => [...new Set(a.filter(Boolean))].sort();
+document.getElementById("signOutBtn").addEventListener("click", async () => { await sb.auth.signOut(); window.location.href = "index.html"; });
+const $c = () => document.getElementById("content");
+async function fetchAll(build){ const out = []; for(let st = 0; ; st += 1000){ const { data, error } = await build().range(st, st + 999); if(error) throw error; out.push(...(data || [])); if(!data || data.length < 1000) break; } return out; }
+async function load(){
+  rows = await fetchAll(() => sb.from("v_three_way_engine").select("*").order("delivery_date", { ascending: false }).order("emis_code"));
+  logRows = (await sb.from("three_way_engine_log").select("*").order("id", { ascending: false }).limit(300)).data || [];
+}
+function render(){
+  $c().innerHTML = `<div class="card"><div class="as-tabs">${[["report","Report"],["audit","Audit trail"]].map(([k,l]) => `<button type="button" class="as-chip ${k===tab?"on":""}" data-tab="${k}">${l}</button>`).join("")}</div><div id="tabBody"></div></div>`;
+  $c().querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => { tab = b.dataset.tab; render(); }));
+  (tab === "report" ? renderReport : renderAudit)();
+}
+function sel(id, label, list){ return `<div><label>${label}</label><select id="${id}"><option value="">All</option>${list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("")}</select></div>`; }
+function renderReport(){
+  const body = document.getElementById("tabBody");
+  const counts = {}; rows.forEach(r => counts[r.status] = (counts[r.status] || 0) + 1);
+  body.innerHTML = `<div class="actions-row"><button class="btn-primary" type="button" id="runNow">Run now (apply from 16 Nov)</button>
+    <button class="btn-secondary" type="button" id="dryRun">Dry run (all history, changes nothing)</button>
+    <button class="btn-secondary" type="button" id="dl">Download Excel</button></div>
+    <p class="sub">Runs automatically after each SMP sync. Original records are never changed or deleted. The system only adds a missing AEO entry when head teacher and company match uniquely, and marks it <span class="as-sys">Added by System</span>. Invoice-number mistakes are only <b>suggested</b>.</p>
+    <div class="as-chips" id="chips">${STATUSES.map(s => `<button type="button" class="as-chip" data-st="${esc(s)}">${esc(s)} (${counts[s] || 0})</button>`).join("")}</div>
+    <div class="as-bar">${sel("fDist","District",uniq(rows.map(r=>r.district)))}${sel("fWing","Wing",uniq(rows.map(r=>r.wing)))}${sel("fTeh","Tehsil",uniq(rows.map(r=>r.tehsil)))}${sel("fMk","Markaz",uniq(rows.map(r=>r.markaz)))}${sel("fProd","Product",uniq(rows.map(r=>r.product_name)))}
+      <div><label>School / EMIS</label><input id="fSch" placeholder="name or EMIS"></div><div><label>From</label><input type="date" id="fFrom"></div><div><label>To</label><input type="date" id="fTo"></div></div>
+    <p class="sub" id="cnt"></p>
+    <div class="table-wrap"><table class="as-table"><thead><tr><th>School</th><th>Product / date</th><th>Head teacher</th><th>AEO</th><th>Company</th><th>Status</th><th>Detected error / proposed correction</th><th>Explanation</th></tr></thead><tbody id="tb"></tbody></table></div>`;
+  const chipEls = body.querySelectorAll("[data-st]");
+  chipEls.forEach(b => b.addEventListener("click", () => { statusSel.has(b.dataset.st) ? statusSel.delete(b.dataset.st) : statusSel.add(b.dataset.st); draw(); }));
+  body.querySelectorAll(".as-bar select,.as-bar input").forEach(e => e.addEventListener("input", draw));
+  const g = id => document.getElementById(id).value;
+  function filtered(){
+    const q = g("fSch").trim().toLowerCase();
+    return rows.filter(r => (statusSel.size ? statusSel.has(r.status) : r.status !== "Fully Matched") && (!g("fDist") || r.district === g("fDist")) && (!g("fWing") || r.wing === g("fWing")) && (!g("fTeh") || r.tehsil === g("fTeh"))
+      && (!g("fMk") || r.markaz === g("fMk")) && (!g("fProd") || r.product_name === g("fProd")) && (!q || (r.school_name||"").toLowerCase().includes(q) || (r.emis_code||"").includes(q))
+      && (!g("fFrom") || r.delivery_date >= g("fFrom")) && (!g("fTo") || r.delivery_date <= g("fTo")));
+  }
+  function draw(){
+    chipEls.forEach(b => b.classList.toggle("on", statusSel.has(b.dataset.st)));
+    const f = filtered(), shown = f.slice(0, 500);
+    document.getElementById("cnt").textContent = `${f.length} row(s)` + (statusSel.size ? "" : " needing attention (Fully Matched hidden - pick a status chip to see it)") + (f.length > 500 ? " - first 500 shown, use filters or download" : "");
+    document.getElementById("tb").innerHTML = shown.map(r => `<tr>
+      <td><b>${esc(r.school_name)}</b><br><span class="sub">EMIS ${esc(r.emis_code)} · ${esc(r.markaz)}</span></td>
+      <td>${esc(r.product_name)}<br><span class="sub">${fd(r.delivery_date)}</span></td>
+      <td class="as-cell"><b>${esc(r.head_invoice || "—")}</b><span>qty ${fq(r.head_qty)} · ${fd(r.head_date)}</span></td>
+      <td class="as-cell"><b>${esc(r.aeo_invoice || "—")}</b><span>qty ${fq(r.aeo_qty)} · ${fd(r.aeo_date)}</span><br>${r.origin === "system-generated" ? '<span class="as-sys">⚙ Added by System</span>' : (r.origin ? "<span>manual (AEO)</span>" : "")}</td>
+      <td class="as-cell"><b>${esc(r.company_invoice || "—")}</b><span>qty ${fq(r.company_qty)} · ${fd(r.company_date)}</span></td>
+      <td><span class="pill ${["Fully Matched","System-Generated AEO Entry"].includes(r.status) ? "pill-ok" : (r.level === 2 || r.status === "AEO Entry Missing" ? "pill-warn" : "pill-bad")}">${esc(r.status)}</span><br><span class="sub">Level ${r.level}</span></td>
+      <td>${esc(r.detected_error || "—")}${r.proposed_invoice ? `<br><b>Suggested invoice: ${esc(r.proposed_invoice)}</b>` : ""}</td>
+      <td class="sub">${esc(r.explanation)}</td></tr>`).join("") || `<tr><td colspan="8" class="sub">Nothing to show.</td></tr>`;
+    return f;
+  }
+  draw();
+  document.getElementById("runNow").addEventListener("click", () => run(true));
+  document.getElementById("dryRun").addEventListener("click", () => run(false));
+  document.getElementById("dl").addEventListener("click", () => {
+    const f = filtered(); if(!f.length){ toast("Nothing to download.", "bad"); return; }
+    const ws = XLSX.utils.json_to_sheet(f.map(r => ({ District: r.district, Wing: r.wing, Tehsil: r.tehsil, Markaz: r.markaz, EMIS: r.emis_code, School: r.school_name, Product: r.product_name, "Delivery date": r.delivery_date,
+      "Head invoice": r.head_invoice, "Head qty": r.head_qty, "Head date": r.head_date, "AEO invoice": r.aeo_invoice, "AEO qty": r.aeo_qty, "AEO date": r.aeo_date, "AEO entry by": r.origin,
+      "Company invoice": r.company_invoice, "Company qty": r.company_qty, Status: r.status, Level: r.level, "Detected error": r.detected_error, "Suggested invoice": r.proposed_invoice, Explanation: r.explanation })));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Auto-settlement"); XLSX.writeFile(wb, "auto-settlement-report.xlsx");
+  });
+}
+async function run(apply){
+  if(apply && !confirm("Run the reconciliation now? It logs findings and adds missing AEO entries (marked as system-generated) for deliveries from 16 Nov 2026 only. Originals are never changed.")) return;
+  const btn = document.getElementById(apply ? "runNow" : "dryRun"); btn.disabled = true;
+  const { data, error } = await sb.rpc("fn_three_way_engine_run", apply ? { p_apply: true, p_from: "2026-11-16", p_method: "manual (admin button)" } : { p_apply: false, p_from: "2000-01-01", p_method: "dry run (admin)" });
+  btn.disabled = false;
+  if(error){ toast(error.message, "bad"); return; }
+  toast(apply ? `Done: ${data.created} AEO entr${data.created === 1 ? "y" : "ies"} added, ${data.new_log_rows} new audit row(s).` : `Dry run only (nothing changed): ${Object.entries(data.by_status || {}).map(([k, v]) => k + " " + v).join(", ")}`);
+  if(apply){ await load(); render(); }
+}
+function renderAudit(){
+  document.getElementById("tabBody").innerHTML = `<p class="sub">Latest 300 engine decisions. Every automatic entry can be undone here (also restores the inventory ledger).</p><div class="table-wrap"><table class="as-table"><thead><tr><th>When</th><th>Status</th><th>Decision</th><th>Method</th><th>Head</th><th>AEO</th><th>Company</th><th>Note</th><th></th></tr></thead><tbody>${logRows.map(l => `<tr>
+    <td>${esc(new Date(l.created_at).toLocaleString())}</td><td>${esc(l.status)}</td><td>${esc(l.decision)}</td><td>${esc(l.method)}</td>
+    <td>${esc(l.head_invoice || "—")}<br><span class="sub">${fq(l.head_qty)}</span></td><td>${esc(l.aeo_invoice || "—")}<br><span class="sub">${fq(l.aeo_qty)}</span></td><td>${esc(l.company_invoice || "—")}<br><span class="sub">${fq(l.company_qty)}</span></td>
+    <td class="sub">${esc(l.note || "")}${l.manual_correction ? "<br>Manual: " + esc(l.manual_correction) : ""}</td>
+    <td>${l.decision === "auto_created" && l.recon_log_id ? `<button class="link-btn danger" data-undo="${esc(l.recon_log_id)}">Undo</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="9" class="sub">No engine decisions yet.</td></tr>`}</tbody></table></div>`;
+  document.querySelectorAll("[data-undo]").forEach(b => b.addEventListener("click", async () => {
+    if(!confirm("Undo this system-added AEO entry? The entry is voided and its inventory row removed.")) return;
+    const { error } = await sb.rpc("fn_undo_reconciliation", { p_log_id: b.dataset.undo });
+    if(error){ toast(error.message, "bad"); return; } toast("Undone."); await load(); render();
+  }));
+}
+async function boot(){
+  const { data: { session } } = await sb.auth.getSession();
+  if(!session){ window.location.href = "index.html"; return; }
+  const { data: profile } = await sb.from("profiles").select("*").eq("id", session.user.id).single();
+  if(!profile || !profile.active || !["admin","super_admin"].includes(profile.role)){ window.location.href = "dashboard.html"; return; }
+  currentProfile = profile;
+  document.getElementById("whoBox").innerHTML = `<b>${esc(profile.full_name || session.user.email)}</b><br>${esc(profile.role)}`;
+  $c().innerHTML = `<div class="card"><p class="sub">Loading…</p></div>`;
+  try{ await load(); }catch(e){ $c().innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; return; }
+  renderSidebarNav(); render();
+}
+let currentProfile = null;
+boot();
+</script>
+</body>
+</html>
