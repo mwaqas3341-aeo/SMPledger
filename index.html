@@ -76,23 +76,14 @@
     max-width:36ch;
     margin:0;
   }
-  .brand-stats{
-    display:flex;
-    gap:36px;
-    margin-top:48px;
-    position:relative;
-    z-index:1;
-  }
-  .brand-stats div b{
-    display:block;
-    font-family:'Inter',system-ui,sans-serif;font-weight:800;letter-spacing:-.02em;
-    font-size:26px;
-    color:#fff;
-  }
-  .brand-stats div span{
-    font-size:12.5px;
-    color:#94a3b8;
-  }
+  .brand-stats{ display:block; margin-top:40px; position:relative; z-index:1; }
+  .brand-stats table{ border-collapse:collapse; width:100%; max-width:420px; font-family:'Inter',system-ui,sans-serif; }
+  .brand-stats caption{ text-align:left; font-size:12.5px; color:#94a3b8; padding-bottom:8px; }
+  .brand-stats th{ font-size:11.5px; font-weight:600; color:#94a3b8; text-align:right; padding:6px 8px; border-bottom:1px solid rgba(255,255,255,.18); }
+  .brand-stats td{ font-size:15px; font-weight:600; color:#fff; text-align:right; padding:7px 8px; border-bottom:1px solid rgba(255,255,255,.08); font-variant-numeric:tabular-nums; }
+  .brand-stats th:first-child, .brand-stats td:first-child{ text-align:left; padding-left:0; }
+  .brand-stats td:first-child{ font-weight:500; text-transform:capitalize; }
+  .brand-stats tr.tot td{ font-weight:800; border-bottom:0; border-top:1px solid rgba(255,255,255,.25); }
   .brand-foot{
     font-size:12.5px;
     color:#8b96a9;
@@ -265,10 +256,12 @@
       <h1>School Meal Program</h1>
       <p>Milk and biscuit inventory, consumption records, and vendor reconciliation for every markaz — one ledger for the whole district.</p>
     </div>
-    <div class="brand-stats">
-      <div><b>741</b><span>Schools</span></div>
-      <div><b>100</b><span>Markaz</span></div>
-      <div><b>52</b><span>AEO &amp; admin accounts</span></div>
+    <div class="brand-stats" id="districtTable">
+      <table>
+        <caption>District Layyah &middot; schools by tehsil and wing</caption>
+        <thead><tr><th>Tehsil</th><th>Male</th><th>Female</th><th>Total</th><th>AEOs</th></tr></thead>
+        <tbody id="districtRows"><tr><td colspan="5">Loading&hellip;</td></tr></tbody>
+      </table>
     </div>
     <div class="brand-foot">Part of the Integrated Dashboard system · Layyah</div>
   </div>
@@ -414,6 +407,19 @@
       setLoading(false);
     }
   });
+</script>
+<script>
+(async function(){
+  var body=document.getElementById('districtRows'), box=document.getElementById('districtTable');
+  try{
+    var r=await sb.rpc('fn_public_district_summary'); if(r.error||!Array.isArray(r.data)||!r.data.length) throw 0;
+    var t={male:0,female:0,total:0,aeos:0}, h='';
+    r.data.forEach(function(x){ ['male','female','total','aeos'].forEach(function(k){ t[k]+=x[k]||0; });
+      h+='<tr><td>'+String(x.tehsil||'').toLowerCase()+'</td><td>'+x.male+'</td><td>'+x.female+'</td><td>'+x.total+'</td><td>'+x.aeos+'</td></tr>'; });
+    h+='<tr class="tot"><td>District</td><td>'+t.male+'</td><td>'+t.female+'</td><td>'+t.total+'</td><td>'+t.aeos+'</td></tr>';
+    body.innerHTML=h;
+  }catch(e){ if(box) box.style.display='none'; }
+})();
 </script>
 </body>
 </html>
