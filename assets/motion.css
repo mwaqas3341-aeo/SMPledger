@@ -55,3 +55,5 @@ input:focus, select:focus, textarea:focus{ box-shadow:0 0 0 3px rgba(14,91,60,.1
 @media (prefers-reduced-motion: reduce){
   *, *::before, *::after{ animation:none !important; transition:none !important; }
 }
+
+.stat .n{ font-variant-numeric: tabular-nums; }
