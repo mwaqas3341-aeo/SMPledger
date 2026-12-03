@@ -364,20 +364,41 @@
     const cnic = document.getElementById("cnic").value.trim();
     const password = pwInput.value;
 
+    // Network problems are retried once automatically, and each failure gets its own clear message.
+    async function callLogin(){
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 30000);
+      try {
+        return await fetch(LOGIN_URL, {
+          method: "POST",
+          signal: ctl.signal,
+          headers: {
+            "Content-Type": "application/json",
+            // The edge function gateway expects an apikey on every request it routes.
+            apikey: SMP_CONFIG.SUPABASE_ANON_KEY,
+          },
+          body: JSON.stringify({ cnic, password }),
+        });
+      } finally { clearTimeout(timer); }
+    }
+
     try {
-      const res = await fetch(LOGIN_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          // The edge function gateway expects an apikey on every request it
-          // routes, even with verify_jwt disabled - without this the request
-          // gets rejected before our function code (and its CORS headers)
-          // ever runs, which looks like a plain connectivity failure.
-          apikey: SMP_CONFIG.SUPABASE_ANON_KEY,
-        },
-        body: JSON.stringify({ cnic, password }),
-      });
-      const data = await res.json();
+      let res;
+      try { res = await callLogin(); }
+      catch (e1) {
+        if (navigator.onLine === false) throw e1;
+        errorBox.textContent = "";
+        showError("Connection is slow - trying again...");
+        await new Promise(r => setTimeout(r, 1500));
+        res = await callLogin();
+      }
+      let data;
+      try { data = await res.json(); }
+      catch (e2) {
+        showError("The server sent an unexpected reply (error " + res.status + "). Please wait a minute and try again. If it keeps happening, tell the administrator the time.");
+        setLoading(false);
+        return;
+      }
 
       if (!res.ok) {
         showError(data.error || "Sign-in failed. Please try again.");
@@ -403,7 +424,13 @@
 
       window.location.href = "dashboard.html";
     } catch (err) {
-      showError("Could not reach the server. Check your connection and try again.");
+      if (navigator.onLine === false) {
+        showError("No internet connection. Switch on mobile data or Wi-Fi and try again.");
+      } else if (err && err.name === "AbortError") {
+        showError("The server took too long to answer (weak signal?). Move to a place with better signal or switch between mobile data and Wi-Fi, then try again.");
+      } else {
+        showError("Your phone could not connect to the server. Turn off any VPN, proxy or data-saver app, switch between mobile data and Wi-Fi, and try again. If it still fails, tell the administrator the time of the attempt.");
+      }
       setLoading(false);
     }
   });
