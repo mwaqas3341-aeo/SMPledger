@@ -307,6 +307,21 @@ function renderProformaSection(){
 }
 
 const ENROLMENT_URL = "https://raw.githubusercontent.com/mwaqas3341-aeo/SIS-online-Enrolment-Updater/main/data/layyah.json";
+// Same enrolment rule as the Demand report: fetched fresh, classes 6-12 excluded. Used by the SMP report's Enrolment column.
+// Never blocks a report: if the source can't be read the column shows "—" and a warning is toasted.
+async function fetchEnrolmentByEmis(){
+  const EXCL = new Set(["6","7","8","9","10","11","12"]);
+  try{
+    const res = await fetch(ENROLMENT_URL, { cache: "no-store" });
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json(); const m = {};
+    (d.schools || []).forEach(x => {
+      m[x.emis_code] = (x.grades || []).filter(g => !EXCL.has(String(g.grade_name).trim()))
+        .reduce((a, g) => a + Number(g.male_students || 0) + Number(g.female_students || 0), 0);
+    });
+    return m;
+  }catch(err){ toast("Enrolment could not be loaded (" + err.message + ") - the Enrolment column is blank in this report.", "bad"); return {}; }
+}
 
 // Tehsils a person can choose in Demand - never wider than the access they already have:
 // admins - every tehsil; TR - their own tehsil; AEO / school user - the tehsil(s) of the markaz they hold.
@@ -504,6 +519,15 @@ async function generateDemand(fd){
   schools.sort((a,b) => (a.markaz?.name||"").localeCompare(b.markaz?.name||"") || (a.emis_code||"").localeCompare(b.emis_code||""));
   const schoolIds = schools.map(s => s.id);
 
+  // AEO name and cell number per markaz (same source as the SMP report).
+  const aeoByMarkaz = {};
+  if(currentProfile.role === "aeo"){
+    myMarkazIds().forEach(id => { aeoByMarkaz[id] = { aeo_name: currentProfile.full_name, aeo_cell_no: currentProfile.cell_no }; });
+  } else {
+    const { data: aeoDir } = await sb.rpc("fn_aeo_directory", { p_markaz_ids: [...new Set(schools.map(s => s.markaz_id))] });
+    (aeoDir || []).forEach(r => { aeoByMarkaz[r.markaz_id] = r; });
+  }
+
   document.getElementById("demandCard").style.display = "";
   const tbody = document.querySelector("#demandTable tbody");
   tbody.innerHTML = `<tr><td>Loading…</td></tr>`;
@@ -584,7 +608,7 @@ async function generateDemand(fd){
     const mOwed = (owedBy[s.id]||{})[milk?.id] || 0;
     const bOwed = (owedBy[s.id]||{})[biscuit?.id] || 0;
     return {
-      school: s, enrolment, mAvail, bAvail,
+      school: s, aeo: aeoByMarkaz[s.markaz_id] || {}, enrolment, mAvail, bAvail,
       mRequired, bRequired, mOwed, bOwed,
       mDemand: mRequired != null ? (mRequired - mAvail + mOwed) : null,
       bDemand: bRequired != null ? (bRequired - bAvail + bOwed) : null,
@@ -607,7 +631,7 @@ function renderDemandTable(rows, milkDays, biscuitDays, from, until, tehsil){
   const tbody = document.querySelector("#demandTable tbody");
   thead.innerHTML = `
     <tr>
-      <th rowspan="2">Sr#</th><th rowspan="2">EMIS</th><th rowspan="2">School</th><th rowspan="2">Markaz</th>
+      <th rowspan="2">Sr#</th><th rowspan="2">EMIS</th><th rowspan="2">School</th><th rowspan="2">Markaz</th><th rowspan="2">AEO</th><th rowspan="2">Cell No</th>
       <th rowspan="2">Enrolment</th>
       <th colspan="4" class="milk-col">Milk</th>
       <th colspan="4" class="biscuit-col">Biscuits</th>
@@ -618,7 +642,7 @@ function renderDemandTable(rows, milkDays, biscuitDays, from, until, tehsil){
     </tr>
   `;
 
-  if(!rows.length){ tbody.innerHTML = `<tr><td colspan="13" style="color:var(--ink-soft)">No schools to show.</td></tr>`; return; }
+  if(!rows.length){ tbody.innerHTML = `<tr><td colspan="15" style="color:var(--ink-soft)">No schools to show.</td></tr>`; return; }
 
   tbody.innerHTML = rows.map((r, i) => {
     const missing = r.enrolment == null;
@@ -627,6 +651,8 @@ function renderDemandTable(rows, milkDays, biscuitDays, from, until, tehsil){
       <td>${esc(r.school.emis_code)}</td>
       <td class="markaz-name">${esc(r.school.school_name)}</td>
       <td class="markaz-name">${esc(r.school.markaz?.name)}</td>
+      <td>${esc(r.aeo?.aeo_name) || "—"}</td>
+      <td>${esc(r.aeo?.aeo_cell_no) || "—"}</td>
       <td>${missing ? '<span class="pill pill-warn">Not found</span>' : fmt(r.enrolment)}</td>
       <td class="milk-col">${fmt(r.mAvail)}</td>
       <td class="milk-col">${missing ? "—" : fmt(r.mRequired)}</td>
@@ -642,9 +668,9 @@ function renderDemandTable(rows, milkDays, biscuitDays, from, until, tehsil){
 
 function exportDemandExcel(demand){
   const { rows, from, until, tehsil } = demand;
-  const header = ["Sr#","EMIS","School","Markaz","Enrolment","Milk Available","Milk Required","Milk Owed (Rationalized In)","Milk Demand","Biscuit Available","Biscuit Required","Biscuit Owed (Rationalized In)","Biscuit Demand"];
+  const header = ["Sr#","EMIS","School","Markaz","AEO","Cell No","Enrolment","Milk Available","Milk Required","Milk Owed (Rationalized In)","Milk Demand","Biscuit Available","Biscuit Required","Biscuit Owed (Rationalized In)","Biscuit Demand"];
   const data = rows.map((r, i) => [
-    i+1, r.school.emis_code, r.school.school_name, r.school.markaz?.name,
+    i+1, r.school.emis_code, r.school.school_name, r.school.markaz?.name, r.aeo?.aeo_name || "", r.aeo?.aeo_cell_no || "",
     r.enrolment ?? "Not found",
     r.mAvail, r.mRequired ?? "", r.mOwed || 0, r.mDemand ?? "",
     r.bAvail, r.bRequired ?? "", r.bOwed || 0, r.bDemand ?? "",
@@ -789,9 +815,10 @@ async function generateReport(fd){
     });
   }
 
-  lastReport = { schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, from, to, tehsil };
+  const enrolByEmis = await fetchEnrolmentByEmis();
+  lastReport = { schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, from, to, tehsil, enrolByEmis };
   renderReportHeader(tehsil, from, to);
-  renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct);
+  renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, enrolByEmis);
   document.getElementById("exportExcelBtn").onclick = () => exportExcel(lastReport);
 }
 
@@ -803,7 +830,9 @@ function renderReportHeader(tehsil, from, to){
 }
 
 /* ===================== TABLE RENDER ===================== */
-function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct){
+function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, enrolByEmis){
+  enrolByEmis = enrolByEmis || {};
+  let enrolTotal = 0;
   const [milk, biscuit] = cache.products;
   const milkDates = allowedDatesByProduct[milk?.id] || [];
   const biscuitDates = allowedDatesByProduct[biscuit?.id] || [];
@@ -814,7 +843,7 @@ function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDate
   thead.innerHTML = `
     <tr>
       <th rowspan="3">Sr#</th><th rowspan="3">Tehsil</th><th rowspan="3">EMIS</th><th rowspan="3">School</th>
-      <th rowspan="3">Markaz</th><th rowspan="3">AEO</th><th rowspan="3">Cell No</th>
+      <th rowspan="3">Markaz</th><th rowspan="3">AEO</th><th rowspan="3">Cell No</th><th rowspan="3">Enrolment</th>
       <th colspan="${4 + milkDates.length}" class="milk-col">MILK</th>
       <th colspan="${4 + biscuitDates.length}" class="biscuit-col">BISCUITS</th>
       <th colspan="4" class="rat-col">STOCK RATIONALIZATION</th>
@@ -867,6 +896,7 @@ function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDate
     totals.biscuit.recv += Number(bSum.received_from);
     totals.biscuit.afterBiscuit += Number(bSum.remaining_after_rationalization);
 
+    if(enrolByEmis[s.emis_code] != null) enrolTotal += Number(enrolByEmis[s.emis_code]);
     const milkDayCells = milkDates.map((d, di) => {
       const v = Number(dailyBy[`${s.id}|${milk?.id}|${d}`] || 0);
       milkDateTotals[di] += v;
@@ -886,6 +916,7 @@ function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDate
       <td class="markaz-name">${esc(s.markaz?.name)}</td>
       <td>${esc(aeo.aeo_name) || "—"}</td>
       <td>${esc(aeo.aeo_cell_no) || "—"}</td>
+      <td>${enrolByEmis[s.emis_code] != null ? fmt(enrolByEmis[s.emis_code]) : "—"}</td>
       <td class="milk-col">${fmt(mSum.opening)}</td>
       <td class="milk-col">${fmt(mSum.received)}</td>
       ${milkDayCells}
@@ -907,6 +938,7 @@ function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDate
 
   const totalRow = `<tr class="total-row">
     <td colspan="7">TEHSIL GRAND TOTAL</td>
+    <td>${fmt(enrolTotal)}</td>
     <td class="milk-col">—</td>
     <td class="milk-col">${fmt(totals.milk.received)}</td>
     ${milkDateTotals.map(v => `<td class="milk-col">${fmt(v)}</td>`).join("")}
@@ -930,12 +962,12 @@ function renderReportTable(schools, summaryBy, dailyBy, aeoByMarkaz, allowedDate
 
 /* ===================== EXPORT ===================== */
 async function exportExcel(report){
-  const { schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, from, to, tehsil } = report;
+  const { schools, summaryBy, dailyBy, aeoByMarkaz, allowedDatesByProduct, from, to, tehsil, enrolByEmis } = report;
   const [milk, biscuit] = cache.products;
   const milkDates = allowedDatesByProduct[milk?.id] || [];
   const biscuitDates = allowedDatesByProduct[biscuit?.id] || [];
 
-  const header1 = ["Sr#","Tehsil","EMIS","School","Markaz","AEO","Cell No",
+  const header1 = ["Sr#","Tehsil","EMIS","School","Markaz","AEO","Cell No","Enrolment",
     "Milk Previous Balance", `Milk Received ${from} to ${to}`,
     ...milkDates.map(d => `Milk ${d}`), "Milk Total Consumption", "Milk Remaining",
     "Biscuit Previous Balance", `Biscuit Received ${from} to ${to}`,
@@ -949,6 +981,7 @@ async function exportExcel(report){
     const bSum = (summaryBy[s.id] || {})[biscuit?.id] || {};
     return [
       i+1, s.markaz?.tehsil, s.emis_code, s.school_name, s.markaz?.name, aeo.aeo_name || "", aeo.aeo_cell_no || "",
+      (enrolByEmis || {})[s.emis_code] ?? "",
       Number(mSum.opening||0), Number(mSum.received||0),
       ...milkDates.map(d => Number(dailyBy[`${s.id}|${milk?.id}|${d}`] || 0)),
       Number(mSum.consumed||0),
