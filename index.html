@@ -365,10 +365,14 @@
     const password = pwInput.value;
 
     // Network problems are retried once automatically, and each failure gets its own clear message.
-    async function callLogin(){
+    async function callLogin(simple){
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 30000);
       try {
+        // last-resort route for phones/networks that break the browser's pre-flight check: a plain request with no custom headers
+        if (simple) return await fetch(LOGIN_URL + "?apikey=" + encodeURIComponent(SMP_CONFIG.SUPABASE_ANON_KEY), {
+          method: "POST", signal: ctl.signal, headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ cnic, password }),
+        });
         return await fetch(LOGIN_URL, {
           method: "POST",
           signal: ctl.signal,
@@ -392,7 +396,12 @@
         errorBox.textContent = "";
         showError("Connection is slow - trying again...");
         await new Promise(r => setTimeout(r, 1500));
-        res = await callLogin();
+        try { res = await callLogin(); }
+        catch (e1b) {
+          if (navigator.onLine === false) throw e1b;
+          await new Promise(r => setTimeout(r, 1000));
+          res = await callLogin(true);
+        }
       }
       stage = 'reply';
       let data;
