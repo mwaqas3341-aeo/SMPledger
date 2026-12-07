@@ -382,8 +382,10 @@
       } finally { clearTimeout(timer); }
     }
 
+    let stage = 'start';   // where it went wrong - shown in the message so a failure can be traced
     try {
       let res;
+      stage = 'network';
       try { res = await callLogin(); }
       catch (e1) {
         if (navigator.onLine === false) throw e1;
@@ -392,6 +394,7 @@
         await new Promise(r => setTimeout(r, 1500));
         res = await callLogin();
       }
+      stage = 'reply';
       let data;
       try { data = await res.json(); }
       catch (e2) {
@@ -406,30 +409,40 @@
         return;
       }
 
-      const { error: setErr } = await sb.auth.setSession({
-        access_token: data.access_token,
-        refresh_token: data.refresh_token,
-      });
+      stage = 'session';
+      let setErr = null;
+      for (let k = 0; k < 3; k++) {          // starting the session can fail briefly (another open SMP tab holds the browser lock) - try again
+        try {
+          const r = await sb.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
+          setErr = r.error || null;
+        } catch (e3) { setErr = e3 || new Error('session start failed'); }
+        if (!setErr) break;
+        await new Promise(r => setTimeout(r, 700));
+      }
       if (setErr) {
         showError("Signed in, but could not start a session: " + setErr.message);
         setLoading(false);
         return;
       }
 
+      stage = 'store';
       try { localStorage.setItem("smp_login_at", String(Date.now())); sessionStorage.setItem("smp_promo_pending", "1"); } catch (e) {}
       const jurisdictionWarning = data.markaz_warning || data.tehsil_warning;
       if (jurisdictionWarning) {
-        sessionStorage.setItem("smp_jurisdiction_warning", jurisdictionWarning);
+        try { sessionStorage.setItem("smp_jurisdiction_warning", jurisdictionWarning); } catch (e) {}
       }
 
       window.location.href = "dashboard.html";
     } catch (err) {
-      if (navigator.onLine === false) {
-        showError("No internet connection. Switch on mobile data or Wi-Fi and try again.");
+      const t = new Date(), ref = " [ref " + stage + " " + String((err && (err.name || '')) + ' ' + (err && err.message || '')).trim().slice(0, 70) + " " + t.getHours() + ":" + String(t.getMinutes()).padStart(2, "0") + "]";
+      if (stage !== 'network') {
+        showError("You were signed in, but this phone could not finish starting the session. Close other SMP tabs, reload this page and sign in again." + ref);
+      } else if (navigator.onLine === false) {
+        showError("No internet connection. Switch on mobile data or Wi-Fi and try again." + ref);
       } else if (err && err.name === "AbortError") {
-        showError("The server took too long to answer (weak signal?). Move to a place with better signal or switch between mobile data and Wi-Fi, then try again.");
+        showError("The server took too long to answer (weak signal?). Move to a place with better signal or switch between mobile data and Wi-Fi, then try again." + ref);
       } else {
-        showError("Your phone could not connect to the server. Turn off any VPN, proxy or data-saver app, switch between mobile data and Wi-Fi, and try again. If it still fails, tell the administrator the time of the attempt.");
+        showError("Your phone could not connect to the server. Turn off any VPN, proxy or data-saver app, switch between mobile data and Wi-Fi, and try again. If it still fails, tell the administrator the time of the attempt." + ref);
       }
       setLoading(false);
     }
