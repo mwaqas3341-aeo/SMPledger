@@ -1164,6 +1164,7 @@ async function renderWaCollectCard(waGroups, waUsers, markazById){
     <div class="form-grid" style="margin-top:8px;">
       <label style="display:flex;align-items:center;gap:8px;grid-column:1/-1;"><input type="checkbox" id="wcCollectOn" ${eg.collect_enabled === false ? "" : "checked"}> <span><b>Data collection in this group</b> (daily prompt and reading the replies). Untick for a group that should receive only the missing-consumption reports.</span></label>
       <label style="display:flex;align-items:center;gap:8px;grid-column:1/-1;"><input type="checkbox" id="wcInvOn" ${eg.inv_report === false ? "" : "checked"}> <span><b>Inventory position Excel</b> - when every school in this group's area has entered the day's consumption, the group receives a message and an Excel (Markaz, EMIS, school, enrolment per SIS, stock remaining, sufficient for days). Only groups that collect data receive it.</span></label>
+      <label style="grid-column:1/-1;">Inventory report fixed time (optional) <input type="time" id="wcInvTime" value="${eg.inv_time ? String(eg.inv_time).slice(0,5) : ""}"> <small>If set (e.g. 00:03), the group gets the whole-area report every day at this time even if some schools have not entered; those rows say "as per previously uploaded consumption and remaining stock". A time before 12:00 reports the previous day. Works even if the group's other reports are off.</small></label>
       <label>Daily message time<input type="time" id="wcPostTime" value="${esc(eg.send_time ? String(eg.send_time).slice(0,5) : "")}"></label>
       <label>Missing-EMIS list time (optional)<input type="time" id="wcMissTime" value="${esc(eg.missing_time ? String(eg.missing_time).slice(0,5) : "")}"></label>
       <label>SMP missing-consumption Excel time (optional)<input type="time" id="wcSmpTime" value="${esc(eg.smp_file_time ? String(eg.smp_file_time).slice(0,5) : "")}"></label>
@@ -1314,7 +1315,7 @@ Please reply with EMIS Code and Packs Consumed.</pre></div>
     sel_jid: q("wcGroupSel").value,
     district: q("wcDist").value || null, tehsil: q("wcTeh").value || null, scope_type: q("wcScope").value,
     markaz_ids: [...box.querySelectorAll(".wcMk.on")].map(x => x.dataset.id),
-    send_time: q("wcPostTime").value || null, missing_time: q("wcMissTime").value || null, smp_file_time: q("wcSmpTime").value || null, smp_file_day: q("wcSmpDay").value || "previous", collect_enabled: q("wcCollectOn").checked, inv_report: q("wcInvOn") ? q("wcInvOn").checked : true });
+    send_time: q("wcPostTime").value || null, missing_time: q("wcMissTime").value || null, smp_file_time: q("wcSmpTime").value || null, smp_file_day: q("wcSmpDay").value || "previous", collect_enabled: q("wcCollectOn").checked, inv_report: q("wcInvOn") ? q("wcInvOn").checked : true, inv_time: (q("wcInvTime") && q("wcInvTime").value) || null });
   const redraw = () => { wcDraft = readForm(); again(); };
   q("wcDist").onchange = () => { const d = readForm(); d.tehsil = null; d.markaz_ids = []; wcDraft = d; again(); };
   q("wcTeh").onchange = () => { const d = readForm(); d.markaz_ids = []; wcDraft = d; again(); };
