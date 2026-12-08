@@ -1,25 +1,15 @@
-// Two session-wide behaviours, loaded on every signed-in page:
-//  1) AUTO LOGOUT: every user is signed out 8 hours after logging in (checked every 30 s, on tab focus and on page load;
-//     a gentle warning appears for the last 10 minutes).
-//  2) LOGIN POPUP: once per login, every signed-in user sees an offer for the WhatsApp auto data collection service.
+// Session-wide behaviour, loaded on every signed-in page:
+//  (The 8-hour auto logout and the "one device at a time" sign-out were REMOVED: people stay signed in until they
+//   press Sign out, and can be signed in on several devices at once.)
+//  LOGIN POPUP: once per login, every signed-in user sees an offer for the WhatsApp auto data collection service.
 // Self-contained (own styles), never throws into the page.
 (function(){
-  var SESSION_HOURS = 8;
   var LOGIN_KEY = "smp_login_at";          // set by index.html at sign-in (localStorage, shared by all tabs)
   var PROMO_KEY = "smp_promo_pending";     // set by index.html at sign-in (sessionStorage); consumed by the first page that shows it
   var PROMO_ENABLED = false;               // popup switched OFF for now; set to true to show it again (text, price and design are kept below)
   var PRICE_TEXT = "Rs. 200";
   var PERIOD_TEXT = "per month";
   var CONTACT_TEXT = "Contact the program Admin to subscribe.";   // put a phone / WhatsApp number here when ready, e.g. "WhatsApp 03XX-XXXXXXX to subscribe."
-  var LIMIT_MS = SESSION_HOURS * 3600 * 1000, WARN_MS = 10 * 60 * 1000;
-  var ended = false;
-
-  function loginAt(){
-    var v = 0;
-    try{ v = parseInt(localStorage.getItem(LOGIN_KEY) || "0", 10) || 0; }catch(e){}
-    if(!v){ v = Date.now(); try{ localStorage.setItem(LOGIN_KEY, String(v)); }catch(e){} }   // sessions started before this feature: count from now
-    return v;
-  }
   function css(){
     if(document.getElementById("smpSpCss")) return;
     var s = document.createElement("style"); s.id = "smpSpCss";
@@ -46,53 +36,10 @@
     document.head.appendChild(s);
   }
 
-  // ---------- 8-hour auto logout ----------
-  function bar(msg){
-    css();
-    var b = document.getElementById("smpSpBar");
-    if(!b){ b = document.createElement("div"); b.id = "smpSpBar"; b.className = "smp-sp-bar"; document.body.appendChild(b); }
-    b.textContent = msg;
-  }
-  async function endSession(){
-    if(ended) return; ended = true;
-    try{
-      if(typeof sb !== "undefined" && sb.auth){
-        await Promise.race([sb.auth.signOut(), new Promise(function(r){ setTimeout(r, 3500); })]);
-      }
-    }catch(e){}
-    try{ localStorage.removeItem(LOGIN_KEY); sessionStorage.removeItem(PROMO_KEY); }catch(e){}
-    location.replace("index.html?expired=1");
-  }
-  function check(){
-    if(ended) return;
-    var left = loginAt() + LIMIT_MS - Date.now();
-    if(left <= 0){ endSession(); return; }
-    if(left <= WARN_MS && document.body){ bar("You will be signed out automatically in " + Math.max(1, Math.ceil(left / 60000)) + " min (8-hour limit). Please save your work."); }
-  }
-  // ONE DEVICE AT A TIME: logging in elsewhere revokes this session on the server; detect it within a minute.
-  var checking = false;
-  async function checkRevoked(){
-    if(ended || checking || typeof sb === "undefined" || !sb.auth) return;
-    checking = true;
-    try{
-      var r = await sb.auth.getUser();
-      var st = r && r.error ? (r.error.status || 0) : 0;
-      if(st === 401 || st === 403){
-        ended = true;
-        try{ localStorage.removeItem(LOGIN_KEY); sessionStorage.removeItem(PROMO_KEY); }catch(e){}
-        try{ await Promise.race([sb.auth.signOut({ scope: "local" }), new Promise(function(x){ setTimeout(x, 3000); })]); }catch(e){}
-        location.replace("index.html?other=1");
-      }
-    }catch(e){} finally{ checking = false; }
-  }
-  setInterval(checkRevoked, 60000);
-  window.addEventListener("focus", checkRevoked);
-  check();
-  if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", check);
-  setInterval(check, 30000);
-  document.addEventListener("visibilitychange", function(){ if(!document.hidden) check(); });
-  window.addEventListener("focus", check);
-  window.addEventListener("storage", function(e){ if(e.key === LOGIN_KEY && !e.newValue){ endSession(); } });   // signed out in another tab
+  // Keep the login timestamp so other pages that read it keep working, but never end the session because of it.
+  try{ if(!localStorage.getItem(LOGIN_KEY)) localStorage.setItem(LOGIN_KEY, String(Date.now())); }catch(e){}
+  // A sign-out in one tab still signs the other tabs of the same browser out (same device).
+  window.addEventListener("storage", function(e){ if(e.key === LOGIN_KEY && !e.newValue){ location.replace("index.html"); } });
 
   // ---------- login popup ----------
   function showPromo(){
