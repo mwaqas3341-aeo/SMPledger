@@ -1464,7 +1464,7 @@ function renderScheduleSection(){
     </div>
     <div class="card">
       <h3>Exceptions (single dates and vacation periods)</h3>
-      <p class="sub">Override the weekly pattern above. Use <b>Single date</b> for a holiday or a make-up day, or <b>Period</b> for a long break such as summer or winter vacations - pick the first and last day once instead of adding every date. A period is saved as one exception per day, so every check and report in the app follows it automatically.</p>
+      <p class="sub">Override the weekly pattern above. Use <b>Single date</b> for a holiday or a make-up day, or <b>Period</b> for a long break such as summer or winter vacations - pick the first and last day once instead of adding every date. A period only creates entries on each product\'s own consumption days from the weekly routine above (for example Milk on Mon/Tue/Wed, Biscuits on Thursday) and is shown and removed as one item. Every check and report in the app follows it automatically.</p>
       <form id="exceptionForm" class="form-row">
         <div style="grid-column:1/-1;"><label>Products <small id="excAutoNote" style="font-weight:normal;color:var(--ink-soft);"></small></label>
           <div class="dow-grid" id="excProducts">
@@ -1537,6 +1537,20 @@ function renderScheduleSection(){
     return fd.get("exception_date") ? [fd.get("exception_date")] : [];
   };
   const excProducts = () => Array.from(document.querySelectorAll("#excProducts input:checked")).map(c => c.value);
+  const excDow = (d) => new Date(d + "T00:00:00Z").getUTCDay();
+  // What will actually be saved. A PERIOD only creates entries on each product's own consumption days from the weekly routine
+  // (Blocked -> its scheduled days; Allowed -> its unscheduled days). A single date is saved exactly as chosen.
+  const excPlan = () => {
+    const fd = new FormData(excForm), period = fd.get("kind") === "period", blocked = fd.get("status") === "blocked";
+    const days = excDates(), items = [];
+    for(const pid of excProducts()){
+      const p = cache.products.find(x => x.id === pid); if(!p) continue;
+      const sched = p.schedule_dow || [];
+      const dates = period ? days.filter(d => blocked ? sched.includes(excDow(d)) : !sched.includes(excDow(d))) : days;
+      items.push({ pid, name: p.product_name, sched, dates });
+    }
+    return { period, blocked, days, items, total: items.reduce((n, i) => n + i.dates.length, 0) };
+  };
   // Auto-select products from the weekly routine: Blocked -> products that are scheduled on the chosen day(s);
   // Allowed -> products that are NOT scheduled on them. You can still tick/untick by hand afterwards.
   const excAuto = () => {
@@ -1567,9 +1581,10 @@ function renderScheduleSection(){
     if(period && (!excForm.elements["date_from"].value || !excForm.elements["date_to"].value)){ box.textContent = ""; return; }
     if(period && excForm.elements["date_to"].value < excForm.elements["date_from"].value){ box.innerHTML = '<span class="err">"To" is before "From".</span>'; return; }
     if(!prods.length){ box.textContent = days.length ? "Tick at least one product." : ""; return; }
-    box.textContent = period
-      ? `${days.length} day${days.length === 1 ? "" : "s"} x ${prods.length} product${prods.length === 1 ? "" : "s"} = ${days.length * prods.length} entries. Anything already set on these dates is replaced.`
-      : "";
+    if(!period){ box.textContent = ""; return; }
+    const pl = excPlan();
+    const lbl = (i) => `${i.name}: ${i.dates.length} day${i.dates.length === 1 ? "" : "s"} (${i.sched.length ? i.sched.slice().sort().map(w => DOW_LABELS[w]).join("/") : "no routine days"})`;
+    box.textContent = `${pl.items.map(lbl).join(" - ")} = ${pl.total} entries. Only each product's own consumption days are saved. Anything already set on those dates is replaced.`;
   };
   excForm.addEventListener("input", (e) => { if(!e.target.closest("#excProducts")){ excAuto(); } excRefresh(); });
   excForm.addEventListener("change", (e) => { if(!e.target.closest("#excProducts")){ excAuto(); } excRefresh(); });
@@ -1588,19 +1603,22 @@ function renderScheduleSection(){
     if(!prods.length){ toast("Tick at least one product", "bad"); return; }
     if(period && fd.get("date_to") < fd.get("date_from")){ toast('"To" must not be before "From"', "bad"); return; }
     if(days.length > 400){ toast("A period can be at most 400 days", "bad"); return; }
-    const total = days.length * prods.length;
-    if(total > 40 && !confirm(`Add ${total} entries (${days.length} days x ${prods.length} product${prods.length === 1 ? "" : "s"}) as ${fd.get("status")}? Anything already set on those dates will be replaced.`)) return;
+    const plan = excPlan();
+    if(!plan.total){ toast("None of the ticked products has a consumption day in this period - nothing to save", "bad"); return; }
+    if(plan.total > 40 && !confirm(`Add ${plan.total} entries as ${fd.get("status")} (${plan.items.map(i => `${i.name}: ${i.dates.length}`).join(", ")})? Anything already set on those dates will be replaced.`)) return;
+    const periodId = period ? crypto.randomUUID() : null;
     const rows = [];
-    for(const pid of prods) for(const d of days) rows.push({
-      product_id: pid, exception_date: d, status: fd.get("status"),
+    for(const it of plan.items) for(const d of it.dates) rows.push({
+      product_id: it.pid, exception_date: d, status: fd.get("status"),
       reason: fd.get("reason") || null, created_by: currentUser.id,
+      period_id: periodId, period_from: period ? fd.get("date_from") : null, period_to: period ? fd.get("date_to") : null,
     });
     try{
       for(let i = 0; i < rows.length; i += 200){
         const { error } = await sb.from("schedule_exceptions").upsert(rows.slice(i, i + 200), { onConflict: "exception_date,product_id" });
         if(error) throw error;
       }
-      toast(period ? `Period added (${days.length} days)` : "Exception added");
+      toast(period ? `Period added (${rows.length} entries)` : "Exception added");
       excForm.reset();
       excForm.elements["exception_date"].value = todayStr(); excForm.elements["date_from"].value = todayStr(); excForm.elements["date_to"].value = todayStr();
       excAuto(); excRefresh();
@@ -1624,39 +1642,53 @@ let excGroups = [];
 async function loadExceptions(){
   const tbody = document.querySelector("#exceptionTable tbody");
   const { data, error } = await sb.from("schedule_exceptions")
-    .select("id, exception_date, status, reason, product_id, products(product_name)")
+    .select("id, exception_date, status, reason, product_id, period_id, period_from, period_to, products(product_name)")
     .order("exception_date", { ascending: true })
     .limit(3000);
   if(error){ tbody.innerHTML = `<tr><td colspan="6" class="err">${esc(error.message)}</td></tr>`; return; }
   if(!data?.length){ excGroups = []; tbody.innerHTML = `<tr><td colspan="6" style="color:var(--ink-soft)">No exceptions set.</td></tr>`; return; }
+  const day = (iso, n) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  const span = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000) + 1;
 
-  // 1) per product + status + reason, merge consecutive dates into runs
-  const sorted = [...data].sort((x, y) => (x.product_id + "|" + x.status + "|" + (x.reason || "")).localeCompare(y.product_id + "|" + y.status + "|" + (y.reason || "")) || x.exception_date.localeCompare(y.exception_date));
+  // A) rows that belong to a saved period -> one group per period
+  const periods = new Map(), singles = [];
+  for(const r of data){
+    if(r.period_id){
+      let g = periods.get(r.period_id);
+      if(!g){ g = { from: r.period_from || r.exception_date, to: r.period_to || r.exception_date, status: r.status, reason: r.reason, names: new Set(), ids: [], entries: 0 }; periods.set(r.period_id, g); }
+      if(r.exception_date < g.from) g.from = r.exception_date;
+      if(r.exception_date > g.to) g.to = r.exception_date;
+      g.names.add(r.products?.product_name || ""); g.ids.push(r.id); g.entries++;
+    } else singles.push(r);
+  }
+  const out = [...periods.values()].map(g => ({ from: g.from, to: g.to, days: span(g.from, g.to), entries: g.entries, status: g.status, reason: g.reason, names: [...g.names], ids: g.ids }));
+
+  // B) single dates: merge consecutive days with the same product/status/reason, then merge identical rows across products
+  const sorted = [...singles].sort((x, y) => (x.product_id + "|" + x.status + "|" + (x.reason || "")).localeCompare(y.product_id + "|" + y.status + "|" + (y.reason || "")) || x.exception_date.localeCompare(y.exception_date));
   const runs = [];
   for(const r of sorted){
     const last = runs[runs.length - 1];
-    const sameKey = last && last.product_id === r.product_id && last.status === r.status && (last.reason || "") === (r.reason || "");
-    const next = last && new Date(Date.parse(last.to + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
-    if(sameKey && next === r.exception_date){ last.to = r.exception_date; last.days++; last.ids.push(r.id); }
+    if(last && last.product_id === r.product_id && last.status === r.status && (last.reason || "") === (r.reason || "") && day(last.to, 1) === r.exception_date){ last.to = r.exception_date; last.days++; last.ids.push(r.id); }
     else runs.push({ product_id: r.product_id, name: r.products?.product_name || "", status: r.status, reason: r.reason, from: r.exception_date, to: r.exception_date, days: 1, ids: [r.id] });
   }
-  // 2) products that share the same period/status/reason are shown as one row
   const merged = new Map();
   for(const run of runs){
     const k = [run.from, run.to, run.status, run.reason || ""].join("|");
     const g = merged.get(k);
-    if(g){ g.names.push(run.name); g.ids.push(...run.ids); }
-    else merged.set(k, { from: run.from, to: run.to, days: run.days, status: run.status, reason: run.reason, names: [run.name], ids: [...run.ids] });
+    if(g){ g.names.push(run.name); g.ids.push(...run.ids); g.entries += run.days; }
+    else merged.set(k, { from: run.from, to: run.to, days: run.days, entries: run.days, status: run.status, reason: run.reason, names: [run.name], ids: [...run.ids] });
   }
-  excGroups = [...merged.values()].sort((x, y) => y.from.localeCompare(x.from));
+  out.push(...merged.values());
+
+  excGroups = out.sort((x, y) => y.from.localeCompare(x.from));
   tbody.innerHTML = excGroups.map((g, i) => `
     <tr>
-      <td>${g.days > 1 ? `${fmtDate(g.from)} &rarr; ${fmtDate(g.to)}` : fmtDate(g.from)}</td>
-      <td>${g.days}</td>
+      <td>${g.from !== g.to ? `${fmtDate(g.from)} &rarr; ${fmtDate(g.to)}` : fmtDate(g.from)}</td>
+      <td>${g.days}${g.entries !== g.days ? ` <small style="color:var(--ink-soft)">(${g.entries} entries)</small>` : ""}</td>
       <td>${esc([...new Set(g.names)].join(", "))}</td>
       <td><span class="pill ${g.status === "blocked" ? "pill-bad" : "pill-ok"}">${esc(g.status)}</span></td>
       <td>${esc(g.reason || "—")}</td>
-      <td><button class="link-btn" onclick="deleteExceptionGroup(${i})">${g.days > 1 ? "Remove period" : "Remove"}</button></td>
+      <td><button class="link-btn" onclick="deleteExceptionGroup(${i})">${g.entries > 1 ? "Remove period" : "Remove"}</button></td>
     </tr>
   `).join("");
 }
@@ -1664,14 +1696,14 @@ async function loadExceptions(){
 async function deleteExceptionGroup(i){
   const g = excGroups[i];
   if(!g) return;
-  const what = g.days > 1 ? `this period (${fmtDate(g.from)} to ${fmtDate(g.to)}, ${g.days} days)` : "this exception";
-  if(!confirm(`Remove ${what}? ${g.days > 1 ? "These dates" : "The date"} will revert to the normal weekly schedule.`)) return;
+  const what = g.entries > 1 ? `this period (${fmtDate(g.from)} to ${fmtDate(g.to)}, ${g.entries} entries)` : "this exception";
+  if(!confirm(`Remove ${what}? ${g.entries > 1 ? "These dates" : "The date"} will revert to the normal weekly schedule.`)) return;
   try{
     for(let k = 0; k < g.ids.length; k += 50){
       const { error } = await sb.from("schedule_exceptions").delete().in("id", g.ids.slice(k, k + 50));
       if(error) throw error;
     }
-    toast(g.days > 1 ? "Period removed" : "Exception removed");
+    toast(g.entries > 1 ? "Period removed" : "Exception removed");
     await loadExceptions();
   }catch(err){ toast(err.message, "bad"); }
 }
