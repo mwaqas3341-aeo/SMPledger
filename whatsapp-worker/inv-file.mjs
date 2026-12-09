@@ -21,7 +21,11 @@ export async function invFileTick({ db, log, getSock, isConnected }) {
       const sent = await sock.sendMessage(job.j_jid, { text: job.j_text });
       if (job.j_rows?.length && job.j_columns?.length) {
         await sleep(rand(3, 8));
-        const buf = buildXlsx('Inventory Position', job.j_columns, job.j_rows);
+        // Row colours: RED = less than 1 day of stock left (milk or biscuit); LIGHT YELLOW = that day's consumption not entered
+        // (figures are from the previous entry). A red row that is also "not entered" keeps a yellow Remarks cell.
+        const lowDay = (r) => [r[6], r[8]].some((d) => typeof d === 'number' && d < 1);
+        const notEntered = (r) => String(r[9] ?? '').startsWith('Consumption for');
+        const buf = buildXlsx('Inventory Position', job.j_columns, job.j_rows, (r, i) => (lowDay(r) ? (i === 9 && notEntered(r) ? 2 : 3) : (notEntered(r) ? 2 : 0)));
         await sock.sendMessage(job.j_jid, {
           document: buf,
           mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

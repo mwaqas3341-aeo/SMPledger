@@ -1463,21 +1463,39 @@ function renderScheduleSection(){
       <div id="scheduleForms"></div>
     </div>
     <div class="card">
-      <h3>One-off exceptions</h3>
-      <p class="sub">Override a single date without touching the weekly pattern above - e.g. force a Milk day closed for a public holiday, or open an extra Biscuit day to make up for one that was missed.</p>
+      <h3>Exceptions (single dates and vacation periods)</h3>
+      <p class="sub">Override the weekly pattern above. Use <b>Single date</b> for a holiday or a make-up day, or <b>Period</b> for a long break such as summer or winter vacations - pick the first and last day once instead of adding every date. A period is saved as one exception per day, so every check and report in the app follows it automatically.</p>
       <form id="exceptionForm" class="form-row">
-        <div><label>Product</label><select name="product_id" required>${cache.products.map(p => `<option value="${p.id}">${esc(p.product_name)}</option>`).join("")}</select></div>
-        <div><label>Date</label><input type="date" name="exception_date" required value="${todayStr()}"/></div>
-        <div><label>Status</label><select name="status" required>
-          <option value="blocked">Blocked (not distributed this day)</option>
-          <option value="allowed">Allowed (distributed this day)</option>
+        <div style="grid-column:1/-1;"><label>Products <small id="excAutoNote" style="font-weight:normal;color:var(--ink-soft);"></small></label>
+          <div class="dow-grid" id="excProducts">
+            ${cache.products.map(p => `<label class="dow-chip"><input type="checkbox" value="${p.id}" data-name="${esc(p.product_name)}"/> ${esc(p.product_name)}</label>`).join("")}
+          </div>
+        </div>
+        <div><label>Type</label><select name="kind" id="excKind">
+          <option value="single">Single date</option>
+          <option value="period">Period (vacation / long break)</option>
         </select></div>
-        <div style="grid-column:1/-1;"><label>Reason</label><input type="text" name="reason" placeholder="e.g. Eid holiday"/></div>
+        <div id="excPresetBox" style="display:none;"><label>Quick label</label><select id="excPreset">
+          <option value="">- choose -</option>
+          <option>Summer vacation</option>
+          <option>Winter vacation</option>
+          <option>Eid holidays</option>
+          <option>Other break</option>
+        </select></div>
+        <div id="excSingleBox"><label>Date</label><input type="date" name="exception_date" value="${todayStr()}"/></div>
+        <div id="excFromBox" style="display:none;"><label>From</label><input type="date" name="date_from" value="${todayStr()}"/></div>
+        <div id="excToBox" style="display:none;"><label>To (last day)</label><input type="date" name="date_to" value="${todayStr()}"/></div>
+        <div><label>Status</label><select name="status" required>
+          <option value="blocked">Blocked (not distributed)</option>
+          <option value="allowed">Allowed (distributed)</option>
+        </select></div>
+        <div style="grid-column:1/-1;"><label>Reason</label><input type="text" name="reason" placeholder="e.g. Eid holiday / Summer vacation 2027"/></div>
+        <div id="excSummary" class="sub" style="grid-column:1/-1;margin:0;"></div>
         <div style="align-self:end;"><button class="btn-primary" type="submit">Add exception</button></div>
       </form>
       <div class="table-wrap" style="margin-top:16px;"><table id="exceptionTable"><thead><tr>
-        <th>Date</th><th>Product</th><th>Status</th><th>Reason</th><th></th>
-      </tr></thead><tbody><tr><td colspan="5" style="color:var(--ink-soft)">Loading…</td></tr></tbody></table></div>
+        <th>Date / period</th><th>Days</th><th>Product</th><th>Status</th><th>Reason</th><th></th>
+      </tr></thead><tbody><tr><td colspan="6" style="color:var(--ink-soft)">Loading…</td></tr></tbody></table></div>
     </div>
   `;
 
@@ -1512,21 +1530,80 @@ function renderScheduleSection(){
     formsBox.appendChild(row);
   });
 
-  document.getElementById("exceptionForm").addEventListener("submit", async (e) => {
+  const excForm = document.getElementById("exceptionForm");
+  const excDates = () => {
+    const fd = new FormData(excForm);
+    if(fd.get("kind") === "period") return excRange(fd.get("date_from"), fd.get("date_to"));
+    return fd.get("exception_date") ? [fd.get("exception_date")] : [];
+  };
+  const excProducts = () => Array.from(document.querySelectorAll("#excProducts input:checked")).map(c => c.value);
+  // Auto-select products from the weekly routine: Blocked -> products that are scheduled on the chosen day(s);
+  // Allowed -> products that are NOT scheduled on them. You can still tick/untick by hand afterwards.
+  const excAuto = () => {
+    const fd = new FormData(excForm), blocked = fd.get("status") === "blocked";
+    const days = excDates();
+    const dowOf = (d) => new Date(d + "T00:00:00Z").getUTCDay();
+    const dows = new Set(days.map(dowOf));
+    let picked = 0;
+    cache.products.forEach(p => {
+      const sched = p.schedule_dow || [];
+      const relevant = [...dows].some(w => blocked ? sched.includes(w) : !sched.includes(w));
+      const box = document.querySelector(`#excProducts input[value="${p.id}"]`);
+      if(box){ box.checked = days.length > 0 && relevant; if(box.checked) picked++; }
+    });
+    const note = document.getElementById("excAutoNote");
+    if(!days.length) note.textContent = "";
+    else if(!picked) note.textContent = blocked ? "(no product is scheduled on the chosen day(s) - nothing to block)" : "(every product is already scheduled on the chosen day(s))";
+    else note.textContent = "(auto-selected from the weekly routine - change if needed)";
+  };
+  const excRefresh = () => {
+    const period = excForm.elements["kind"].value === "period";
+    document.getElementById("excSingleBox").style.display = period ? "none" : "";
+    document.getElementById("excFromBox").style.display = period ? "" : "none";
+    document.getElementById("excToBox").style.display = period ? "" : "none";
+    document.getElementById("excPresetBox").style.display = period ? "" : "none";
+    const days = excDates(), prods = excProducts();
+    const box = document.getElementById("excSummary");
+    if(period && (!excForm.elements["date_from"].value || !excForm.elements["date_to"].value)){ box.textContent = ""; return; }
+    if(period && excForm.elements["date_to"].value < excForm.elements["date_from"].value){ box.innerHTML = '<span class="err">"To" is before "From".</span>'; return; }
+    if(!prods.length){ box.textContent = days.length ? "Tick at least one product." : ""; return; }
+    box.textContent = period
+      ? `${days.length} day${days.length === 1 ? "" : "s"} x ${prods.length} product${prods.length === 1 ? "" : "s"} = ${days.length * prods.length} entries. Anything already set on these dates is replaced.`
+      : "";
+  };
+  excForm.addEventListener("input", (e) => { if(!e.target.closest("#excProducts")){ excAuto(); } excRefresh(); });
+  excForm.addEventListener("change", (e) => { if(!e.target.closest("#excProducts")){ excAuto(); } excRefresh(); });
+  document.getElementById("excPreset").addEventListener("change", (e) => {
+    if(e.target.value && !excForm.elements["reason"].value.trim()) excForm.elements["reason"].value = e.target.value;
+  });
+  excAuto();
+  excRefresh();
+
+  excForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
+    const fd = new FormData(excForm);
+    const period = fd.get("kind") === "period";
+    const days = excDates(), prods = excProducts();
+    if(!days.length){ toast(period ? "Choose the From and To dates" : "Choose a date", "bad"); return; }
+    if(!prods.length){ toast("Tick at least one product", "bad"); return; }
+    if(period && fd.get("date_to") < fd.get("date_from")){ toast('"To" must not be before "From"', "bad"); return; }
+    if(days.length > 400){ toast("A period can be at most 400 days", "bad"); return; }
+    const total = days.length * prods.length;
+    if(total > 40 && !confirm(`Add ${total} entries (${days.length} days x ${prods.length} product${prods.length === 1 ? "" : "s"}) as ${fd.get("status")}? Anything already set on those dates will be replaced.`)) return;
+    const rows = [];
+    for(const pid of prods) for(const d of days) rows.push({
+      product_id: pid, exception_date: d, status: fd.get("status"),
+      reason: fd.get("reason") || null, created_by: currentUser.id,
+    });
     try{
-      const { error } = await sb.from("schedule_exceptions").insert({
-        product_id: fd.get("product_id"),
-        exception_date: fd.get("exception_date"),
-        status: fd.get("status"),
-        reason: fd.get("reason") || null,
-        created_by: currentUser.id,
-      });
-      if(error) throw error;
-      toast("Exception added");
-      e.target.reset();
-      e.target.querySelector('[name="exception_date"]').value = todayStr();
+      for(let i = 0; i < rows.length; i += 200){
+        const { error } = await sb.from("schedule_exceptions").upsert(rows.slice(i, i + 200), { onConflict: "exception_date,product_id" });
+        if(error) throw error;
+      }
+      toast(period ? `Period added (${days.length} days)` : "Exception added");
+      excForm.reset();
+      excForm.elements["exception_date"].value = todayStr(); excForm.elements["date_from"].value = todayStr(); excForm.elements["date_to"].value = todayStr();
+      excAuto(); excRefresh();
       await loadExceptions();
     }catch(err){ toast(err.message, "bad"); }
   });
@@ -1534,31 +1611,67 @@ function renderScheduleSection(){
   loadExceptions();
 }
 
+// inclusive list of ISO dates from..to
+function excRange(from, to){
+  const out = [];
+  if(!from || !to || to < from) return out;
+  let t = Date.parse(from + "T00:00:00Z"); const end = Date.parse(to + "T00:00:00Z");
+  while(t <= end && out.length < 1000){ out.push(new Date(t).toISOString().slice(0, 10)); t += 86400000; }
+  return out;
+}
+
+let excGroups = [];
 async function loadExceptions(){
   const tbody = document.querySelector("#exceptionTable tbody");
   const { data, error } = await sb.from("schedule_exceptions")
-    .select("id, exception_date, status, reason, products(product_name)")
-    .order("exception_date", { ascending: false })
-    .limit(100);
-  if(error){ tbody.innerHTML = `<tr><td colspan="5" class="err">${esc(error.message)}</td></tr>`; return; }
-  if(!data?.length){ tbody.innerHTML = `<tr><td colspan="5" style="color:var(--ink-soft)">No exceptions set.</td></tr>`; return; }
-  tbody.innerHTML = data.map(r => `
+    .select("id, exception_date, status, reason, product_id, products(product_name)")
+    .order("exception_date", { ascending: true })
+    .limit(3000);
+  if(error){ tbody.innerHTML = `<tr><td colspan="6" class="err">${esc(error.message)}</td></tr>`; return; }
+  if(!data?.length){ excGroups = []; tbody.innerHTML = `<tr><td colspan="6" style="color:var(--ink-soft)">No exceptions set.</td></tr>`; return; }
+
+  // 1) per product + status + reason, merge consecutive dates into runs
+  const sorted = [...data].sort((x, y) => (x.product_id + "|" + x.status + "|" + (x.reason || "")).localeCompare(y.product_id + "|" + y.status + "|" + (y.reason || "")) || x.exception_date.localeCompare(y.exception_date));
+  const runs = [];
+  for(const r of sorted){
+    const last = runs[runs.length - 1];
+    const sameKey = last && last.product_id === r.product_id && last.status === r.status && (last.reason || "") === (r.reason || "");
+    const next = last && new Date(Date.parse(last.to + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
+    if(sameKey && next === r.exception_date){ last.to = r.exception_date; last.days++; last.ids.push(r.id); }
+    else runs.push({ product_id: r.product_id, name: r.products?.product_name || "", status: r.status, reason: r.reason, from: r.exception_date, to: r.exception_date, days: 1, ids: [r.id] });
+  }
+  // 2) products that share the same period/status/reason are shown as one row
+  const merged = new Map();
+  for(const run of runs){
+    const k = [run.from, run.to, run.status, run.reason || ""].join("|");
+    const g = merged.get(k);
+    if(g){ g.names.push(run.name); g.ids.push(...run.ids); }
+    else merged.set(k, { from: run.from, to: run.to, days: run.days, status: run.status, reason: run.reason, names: [run.name], ids: [...run.ids] });
+  }
+  excGroups = [...merged.values()].sort((x, y) => y.from.localeCompare(x.from));
+  tbody.innerHTML = excGroups.map((g, i) => `
     <tr>
-      <td>${fmtDate(r.exception_date)}</td>
-      <td>${esc(r.products?.product_name)}</td>
-      <td><span class="pill ${r.status === "blocked" ? "pill-bad" : "pill-ok"}">${esc(r.status)}</span></td>
-      <td>${esc(r.reason || "—")}</td>
-      <td><button class="link-btn" onclick="deleteException('${r.id}')">Remove</button></td>
+      <td>${g.days > 1 ? `${fmtDate(g.from)} &rarr; ${fmtDate(g.to)}` : fmtDate(g.from)}</td>
+      <td>${g.days}</td>
+      <td>${esc([...new Set(g.names)].join(", "))}</td>
+      <td><span class="pill ${g.status === "blocked" ? "pill-bad" : "pill-ok"}">${esc(g.status)}</span></td>
+      <td>${esc(g.reason || "—")}</td>
+      <td><button class="link-btn" onclick="deleteExceptionGroup(${i})">${g.days > 1 ? "Remove period" : "Remove"}</button></td>
     </tr>
   `).join("");
 }
 
-async function deleteException(id){
-  if(!confirm("Remove this exception? The date will revert to the normal weekly schedule.")) return;
+async function deleteExceptionGroup(i){
+  const g = excGroups[i];
+  if(!g) return;
+  const what = g.days > 1 ? `this period (${fmtDate(g.from)} to ${fmtDate(g.to)}, ${g.days} days)` : "this exception";
+  if(!confirm(`Remove ${what}? ${g.days > 1 ? "These dates" : "The date"} will revert to the normal weekly schedule.`)) return;
   try{
-    const { error } = await sb.from("schedule_exceptions").delete().eq("id", id);
-    if(error) throw error;
-    toast("Exception removed");
+    for(let k = 0; k < g.ids.length; k += 50){
+      const { error } = await sb.from("schedule_exceptions").delete().in("id", g.ids.slice(k, k + 50));
+      if(error) throw error;
+    }
+    toast(g.days > 1 ? "Period removed" : "Exception removed");
     await loadExceptions();
   }catch(err){ toast(err.message, "bad"); }
 }
