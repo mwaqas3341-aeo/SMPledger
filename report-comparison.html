@@ -12,7 +12,7 @@
 <script src="assets/session-policy.js?v=20261031c"></script>
 <script src="assets/config.js?v=20261015a"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <link rel="stylesheet" href="assets/styles.css?v=20261103a" />
 <link rel="stylesheet" href="assets/motion.css?v=20261202a" />
 </head>
@@ -108,17 +108,78 @@ function fmt(n){ return Number(n||0).toLocaleString(undefined,{maximumFractionDi
 function todayStr(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
 function daysAgoStr(n){ const d = new Date(); d.setDate(d.getDate()-n); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
 
-// Excel/CSV dates arrive as arbitrary text (8/1/2026, 2026-08-01, 01-Aug-2026,
-// etc.) - normalize to ISO so the database accepts it. Returns "" if unparseable.
-function normalizeDate(raw){
-  if(!raw) return "";
-  const s = String(raw).trim();
-  if(/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const d = new Date(s);   // parsed as LOCAL midnight, so read the LOCAL parts back.
-  if(isNaN(d.getTime())) return "";
-  // Never use d.toISOString() here: in Pakistan (UTC+5) local midnight is the previous day in UTC, which stored every
-  // company delivery one day early (1 Dec -> 30 Nov) and made the system drag AEO receipt dates back with it.
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+// Company delivery dates must be saved exactly as the company file shows them. No step below goes through a
+// timezone: converting to UTC is what stored every date one day early in Pakistan (1 Dec -> 30 Nov).
+const DATE_MONTHS = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+function isoDate(y, m, d){
+  if(y < 100) y += 2000;
+  const t = new Date(Date.UTC(y, m - 1, d));
+  if(y < 2000 || y > 2100 || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return "";   // 31 Nov, month 13, ...
+  return y + "-" + String(m).padStart(2,"0") + "-" + String(d).padStart(2,"0");
+}
+// Text such as 01/12/2026 does not say which number is the day. Any date in the same column with a number above
+// 12 settles it for the whole file; with no such date it is read day first, as written in Pakistan.
+const NUMERIC_DATE = /^(\d{1,2})([\/.-])(\d{1,2})\2(\d{4}|\d{2})(?:\s+\d{1,2}:\d{2}.*)?$/;
+function detectDateOrder(values){
+  let dmy = 0, mdy = 0;
+  values.forEach(v => {
+    const x = typeof v === "string" && v.trim().match(NUMERIC_DATE);
+    if(!x) return;
+    if(+x[1] > 12) dmy++; else if(+x[3] > 12) mdy++;
+  });
+  return mdy > dmy ? "mdy" : "dmy";
+}
+// raw is an Excel date serial (number) or the text of the cell. Returns "YYYY-MM-DD", or "" if not a full date.
+function normalizeDate(raw, order, date1904){
+  if(typeof raw === "number"){
+    // Some programs write a date as 23:59:59 of the day before; anything within 2 minutes of midnight is that midnight.
+    const serial = Math.floor(raw + 2 / 1440) + (date1904 ? 1462 : 0);
+    if(serial < 36526 || serial > 73415) return "";                // outside 2000-2100: not a date
+    const t = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+    return isoDate(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+  }
+  const s = String(raw ?? "").trim();
+  if(!s) return "";
+  if(/^\d{5}(\.\d+)?$/.test(s)) return normalizeDate(Number(s), order, date1904);
+  let x = s.match(/^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})(?:$|[T\s])/);
+  if(x){
+    if(/(Z|[+-]\d{2}:?\d{2})$/.test(s)){                           // an explicit timezone: take the local calendar day
+      const d = new Date(s);
+      return isNaN(d.getTime()) ? "" : isoDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    }
+    return isoDate(+x[1], +x[2], +x[3]);
+  }
+  x = s.match(NUMERIC_DATE);
+  if(x){
+    const a = +x[1], b = +x[3];
+    const dayFirst = a > 12 ? true : b > 12 ? false : order !== "mdy";
+    return isoDate(+x[4], dayFirst ? b : a, dayFirst ? a : b);
+  }
+  // Month written as a word: 1-Dec-26, 1st December 2026, Tuesday, December 1, 2026
+  const t = s.toLowerCase().replace(/^(mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b[,.]?\s*/, "").replace(/(\d)(st|nd|rd|th)\b/, "$1");
+  let day, mon, year;
+  if((x = t.match(/^(\d{1,2})[\s\/.,-]*([a-z]{3,9})[\s\/.,'-]*(\d{4}|\d{2})$/))){ day = x[1]; mon = x[2]; year = x[3]; }
+  else if((x = t.match(/^([a-z]{3,9})[\s\/.,-]*(\d{1,2})[\s\/.,'-]+(\d{4}|\d{2})$/))){ mon = x[1]; day = x[2]; year = x[3]; }
+  else return "";
+  const m = DATE_MONTHS.indexOf(mon.slice(0,3)) + 1;
+  return m ? isoDate(+year, m, +day) : "";
+}
+
+// Reads the first sheet twice: "rows" holds the displayed text (EMIS, invoice #, quantity) and "rawRows" holds the
+// untouched cell values (date serial or typed text), which is the only safe source for dates. Indexes match.
+function readCompanyFile(buf){
+  const opts = { header: 1, defval: "", blankrows: true };
+  const wb = XLSX.read(buf, { type: "array" });
+  const rawWb = XLSX.read(buf, { type: "array", raw: true });      // raw: CSV/HTML text is not auto-converted to dates
+  const all = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { ...opts, raw: false });
+  const rawAll = XLSX.utils.sheet_to_json(rawWb.Sheets[rawWb.SheetNames[0]], { ...opts, raw: true });
+  const keep = all.map((r, i) => i).filter(i => i > 0 && all[i].some(c => String(c).trim() !== ""));
+  return {
+    headers: (all[0] || []).map(h => String(h).trim()),
+    rows: keep.map(i => all[i]),
+    rawRows: keep.map(i => rawAll[i] || []),
+    date1904: !!(rawWb.Workbook && rawWb.Workbook.WBProps && rawWb.Workbook.WBProps.date1904),
+  };
 }
 
 /* ===================== AUTH ===================== */
@@ -342,12 +403,9 @@ function renderUploadWizard(mount){
     if(!file) return;
     uploadState.fileName = file.name;
     const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: "" });
-    if(!rows.length){ toast("File appears empty", "bad"); return; }
-    uploadState.headers = rows[0].map(h => String(h).trim());
-    uploadState.rows = rows.slice(1).filter(r => r.some(c => String(c).trim() !== ""));
+    const data = readCompanyFile(buf);
+    if(!data.headers.length){ toast("File appears empty", "bad"); return; }
+    Object.assign(uploadState, data);
     renderColumnMapping();
   });
 }
@@ -431,11 +489,12 @@ async function renderPreview(){
   // they are not deliveries, so they are ignored rather than listed as errors.
   const ignoredRows = uploadState.rows.filter(r => String(r[emisCol] ?? "").trim() === "" && String(r[invoiceCol] ?? "").trim() === "").length;
   uploadState.ignoredRows = ignoredRows;
+  const dateOrder = detectDateOrder(uploadState.rawRows.map(r => r[dateCol]));
   const parsed = uploadState.rows.map((r, i) => ({ r, i })).filter(({ r }) => !(String(r[emisCol] ?? "").trim() === "" && String(r[invoiceCol] ?? "").trim() === "")).map(({ r, i }) => {
     const emis = String(r[emisCol] ?? "").trim();
     const qty = Number(r[qtyCol]);
     const invoiceNumber = String(r[invoiceCol] ?? "").trim();
-    const deliveryDate = normalizeDate(String(r[dateCol] ?? "").trim());
+    const deliveryDate = normalizeDate(uploadState.rawRows[i][dateCol], dateOrder, uploadState.date1904);
     const school = schoolByEmis[emis];
     const outOfScope = !school && !!anySchoolByEmis[emis];
     const product = productCol !== "" ? resolveProduct(r[productCol]) : cache.products.find(p => p.id === defaultProductId);
@@ -475,6 +534,12 @@ async function renderPreview(){
   const skipReason = r => r.outOfScope ? `EMIS not in ${esc(upTehsil)} / ${esc(upWing)} - out of scope for this import`
     : !r.school ? "EMIS not found in SMP" : !r.product ? "Product not recognized" : "Missing quantity, invoice #, or date";
 
+  // Show exactly which dates will be saved, so a wrong one is seen before Import.
+  const dateCounts = {};
+  sendable.forEach(r => { dateCounts[r.deliveryDate] = (dateCounts[r.deliveryDate] || 0) + 1; });
+  const dateSummary = Object.keys(dateCounts).sort().map(d =>
+    `${new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })} (${dateCounts[d]} rows)`).join("; ");
+
   const step3 = document.getElementById("wizardStep3");
   step3.innerHTML = `
     <div style="margin-top:16px; padding-top:16px; border-top:1px solid var(--line);">
@@ -487,6 +552,7 @@ async function renderPreview(){
         <div class="stat"><div class="n">${report.needs_review}</div><div class="l">Need review (number used for another product)</div></div>
         <div class="stat"><div class="n">${skippedRows.length}</div><div class="l">Outside ${esc(upTehsil)} / ${esc(upWing)} or invalid (skipped)</div></div>
       </div>
+      ${dateSummary ? `<p class="sub" style="margin-top:12px;"><strong>Delivery dates that will be saved:</strong> ${esc(dateSummary)}. Check these against the company file before importing.</p>` : ""}
       ${report.issues.length ? `
         <p class="sub" style="margin-top:12px;"><strong>${report.will_import ?? report.new} of ${report.total} rows will be imported.</strong> Rows marked "Invoice Number Conflict" inside your file are imported and flagged for rectification; rows whose invoice already exists in the system (or exact repeats) are excluded. Download the list below to follow up.</p><p><button class="btn-secondary" type="button" id="dlProblems">Download problem rows (CSV)</button></p>
         <div class="table-wrap"><table><thead><tr><th>Row</th><th>Invoice #</th><th>Date</th><th>Product</th><th>Qty</th><th>EMIS</th><th>Result</th><th>Details</th></tr></thead><tbody>
