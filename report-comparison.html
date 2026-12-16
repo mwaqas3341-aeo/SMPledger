@@ -105,17 +105,20 @@ function normInvoice(v){ return String(v ?? "").toUpperCase().replace(/[^A-Z0-9]
 function esc(s){ return (s===null||s===undefined) ? "" : String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmtDate(d){ if(!d) return "—"; return new Date(d).toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"}); }
 function fmt(n){ return Number(n||0).toLocaleString(undefined,{maximumFractionDigits:2}); }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
-function daysAgoStr(n){ const d = new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); }
+function todayStr(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function daysAgoStr(n){ const d = new Date(); d.setDate(d.getDate()-n); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
 
 // Excel/CSV dates arrive as arbitrary text (8/1/2026, 2026-08-01, 01-Aug-2026,
 // etc.) - normalize to ISO so the database accepts it. Returns "" if unparseable.
 function normalizeDate(raw){
   if(!raw) return "";
-  if(/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  const d = new Date(raw);
+  const s = String(raw).trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);   // parsed as LOCAL midnight, so read the LOCAL parts back.
   if(isNaN(d.getTime())) return "";
-  return d.toISOString().slice(0,10);
+  // Never use d.toISOString() here: in Pakistan (UTC+5) local midnight is the previous day in UTC, which stored every
+  // company delivery one day early (1 Dec -> 30 Nov) and made the system drag AEO receipt dates back with it.
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
 /* ===================== AUTH ===================== */

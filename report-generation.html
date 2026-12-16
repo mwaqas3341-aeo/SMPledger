@@ -103,8 +103,8 @@ function scopeMarkazQuery(q){
 
 function esc(s){ return (s===null||s===undefined) ? "" : String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmt(n){ return Number(n||0).toLocaleString(undefined,{maximumFractionDigits:2}); }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
-function daysAgoStr(n){ const d = new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); }
+function todayStr(){ const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
+function daysAgoStr(n){ const d = new Date(); d.setDate(d.getDate()-n); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); }
 function fmtDMY(d){ const dt = new Date(d); const months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; return `${dt.getDate()}-${months[dt.getMonth()]}-${dt.getFullYear()}`; }
 function shortDate(d){ const dt = new Date(d); return `${dt.getDate()}/${dt.getMonth()+1}`; }
 function dateRange(from, to){
@@ -490,14 +490,14 @@ async function generateDemand(fd){
 
   const today = todayStr();
   const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate()+1);
-  const from = tomorrow.toISOString().slice(0,10);
+  const from = tomorrow.getFullYear() + "-" + String(tomorrow.getMonth()+1).padStart(2,"0") + "-" + String(tomorrow.getDate()).padStart(2,"0");
   // "Demand for N weeks" means exactly N*7 days starting tomorrow - e.g.
   // 2 weeks = 14 days (tomorrow through 14 days out), matching what a
   // fixed weeks-based reorder period actually means rather than a
   // freely-picked end date.
   const untilDate = new Date(tomorrow);
   untilDate.setDate(untilDate.getDate() + (weeks * 7) - 1);
-  const until = untilDate.toISOString().slice(0,10);
+  const until = untilDate.getFullYear() + "-" + String(untilDate.getMonth()+1).padStart(2,"0") + "-" + String(untilDate.getDate()).padStart(2,"0");
 
   // Resolve schools in scope.
   let schoolsQuery = sb.from("schools").select("id,school_name,emis_code,markaz_id,wing,markaz!inner(name,tehsil)").eq("active", true);
