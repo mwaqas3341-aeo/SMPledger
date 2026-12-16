@@ -760,10 +760,13 @@ function geoMatch(school, g){
 // Remark asking the head teacher to add what is missing on the SMP app.
 const headAsk = r => (!r.settled_on_totals && r.head_qty == null && (r.company_qty > 0 || r.aeo_qty > 0)) ? "Head teacher needs to add this inventory (receipt) on the SMP app." : "";
 const headDiffers = r => !r.settled_on_totals && r.head_qty != null && (r.company_qty > 0 && Number(r.head_qty) !== Number(r.company_qty) || r.aeo_qty > 0 && Number(r.head_qty) !== Number(r.aeo_qty) || (r.company_qty == 0 && r.aeo_qty == 0));
+// AEO vs Company mismatch = the AEO's receipt and the company's delivery disagree. Rows that exist only because the
+// head teacher reported (0 company, 0 AEO) are not AEO-vs-Company mismatches.
+const isAeoCoMismatch = r => r.status !== "Matched" && r.status !== "Head teacher reported, no company or AEO record";
 // One definition of the "Show only" filter, used by both the table and the downloads so they always agree.
 function applyShowFilter(rows, filter){
   if(filter === "mismatch") return rows.filter(r => Number(r.difference) !== 0 || r.remarks || headDiffers(r));
-  if(filter === "aeo_mismatch") return rows.filter(r => r.status !== "Matched");
+  if(filter === "aeo_mismatch") return rows.filter(isAeoCoMismatch);
   if(filter === "flagged") return rows.filter(r => r.aeo_flag);
   if(filter === "head") return rows.filter(headDiffers);
   if(filter === "nohead") return rows.filter(r => r.head_qty == null && r.company_qty > 0);
@@ -795,13 +798,14 @@ async function downloadComparison(issuesOnly){
     // Always read the filters as they are on screen now (not the rows of the last "Apply filter" click).
     all = await fetchComparisonRows(fd0, dlProductId(fd0));
   }catch(err){ toast(`Download failed: ${(err && err.message) || "unknown error"}`, "bad"); return; }
-  const aeoCo = issuesOnly === "aeo_company";
+  const showFilter = fd0.get("filter") || "all";
+  // Columns follow the chosen filter: AEO vs Company filter/kind = no head teacher columns at all.
+  const aeoCo = issuesOnly === "aeo_company" || showFilter === "aeo_mismatch";
   // Invoice numbers are compared ignoring case/spaces/symbols in the database, so inv / Inv / INV already count as the same.
   const isIssue = r => r.status !== "Matched" || !!r.remarks || headDiffers(r);
   // "Show only" already narrowed the rows; only add the download kind's own filter when "Show only" is "All rows",
   // otherwise the two filters stack and drop rows (e.g. "Head teacher differs" + "AEO vs Company" gave an empty file).
-  const showFilter = fd0.get("filter") || "all";
-  const rows = showFilter !== "all" ? all : aeoCo ? all.filter(r => r.status !== "Matched") : issuesOnly ? all.filter(isIssue) : all;
+  const rows = aeoCo && ["all", "mismatch", "aeo_mismatch"].includes(showFilter) ? all.filter(isAeoCoMismatch) : showFilter !== "all" ? all : issuesOnly ? all.filter(isIssue) : all;
   if(!rows.length){ toast(issuesOnly ? "No issues found for the current filters and period." : "Nothing to download - apply the filters first.", "bad"); return; }
   try{
     const markazName = id => cache.markaz.find(m => m.id === id);
@@ -855,7 +859,7 @@ async function downloadComparison(issuesOnly){
     ss["!cols"] = [{ wch: 52 }, { wch: 28 }];
     XLSX.utils.book_append_sheet(wb, ss, "Summary");
     const p = { from: fd0.get("from"), to: fd0.get("to") };
-    XLSX.writeFile(wb, `company-vs-aeo-vs-head-teacher_${showFilter !== "all" ? "filter-" + (SHOW_FILTER_LABEL[showFilter] || showFilter) : aeoCo ? "aeo-vs-company-mismatches" : issuesOnly ? "issues" : "all"}_${dlProductLabel(dlProductId(fd0))}_${p.from || "all"}_to_${p.to || "all"}.xlsx`);
+    XLSX.writeFile(wb, `${aeoCo ? "aeo-vs-company" : "company-vs-aeo-vs-head-teacher"}_${showFilter !== "all" ? "filter-" + (SHOW_FILTER_LABEL[showFilter] || showFilter) : aeoCo ? "aeo-vs-company-mismatches" : issuesOnly ? "issues" : "all"}_${dlProductLabel(dlProductId(fd0))}_${p.from || "all"}_to_${p.to || "all"}.xlsx`);
     toast(`Downloaded ${rows.length} row(s).`);
   }catch(err){
     console.error("[SMP] comparison download failed:", err && err.message);
