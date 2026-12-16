@@ -186,7 +186,7 @@ async function renderPage(){
         <div><label>Markaz</label><select id="jfMarkaz" disabled><option value="">All (pick a Wing to narrow)</option></select></div>
         <div><label>EMIS Code</label><input type="text" id="jfEmis" placeholder="Search one school"/></div>
         <div><label>Product</label><select name="product"><option value="">All products</option>${cache.products.map(p => `<option value="${p.id}">${esc(p.product_name)}</option>`).join("")}</select></div>
-        <div><label>Show only</label><select name="filter"><option value="all">All rows - three-way (includes head teacher columns)</option><option value="mismatch">Mismatches only</option><option value="flagged">Flagged for rectification</option><option value="head">Head teacher differs from company/AEO</option><option value="nohead">Head teacher has not reported</option></select></div>
+        <div><label>Show only</label><select name="filter"><option value="all">All rows - three-way (includes head teacher columns)</option><option value="mismatch">Mismatches only (three-way: includes head teacher)</option><option value="aeo_mismatch">AEO vs Company mismatches only</option><option value="flagged">Flagged for rectification</option><option value="head">Head teacher differs from company/AEO</option><option value="nohead">Head teacher has not reported</option></select></div>
         <div style="flex:1 1 260px;"><label>Search <span id="cmpSearchCount" class="sub"></span></label><input type="search" id="cmpSearch" placeholder="Type to search: school, markaz, invoice #, remarks…" autocomplete="off"/></div>
         <div style="align-self:end;"><button class="btn-primary" type="submit">Apply filter</button></div>
       </form>
@@ -760,6 +760,16 @@ function geoMatch(school, g){
 // Remark asking the head teacher to add what is missing on the SMP app.
 const headAsk = r => (!r.settled_on_totals && r.head_qty == null && (r.company_qty > 0 || r.aeo_qty > 0)) ? "Head teacher needs to add this inventory (receipt) on the SMP app." : "";
 const headDiffers = r => !r.settled_on_totals && r.head_qty != null && (r.company_qty > 0 && Number(r.head_qty) !== Number(r.company_qty) || r.aeo_qty > 0 && Number(r.head_qty) !== Number(r.aeo_qty) || (r.company_qty == 0 && r.aeo_qty == 0));
+// One definition of the "Show only" filter, used by both the table and the downloads so they always agree.
+function applyShowFilter(rows, filter){
+  if(filter === "mismatch") return rows.filter(r => Number(r.difference) !== 0 || r.remarks || headDiffers(r));
+  if(filter === "aeo_mismatch") return rows.filter(r => r.status !== "Matched");
+  if(filter === "flagged") return rows.filter(r => r.aeo_flag);
+  if(filter === "head") return rows.filter(headDiffers);
+  if(filter === "nohead") return rows.filter(r => r.head_qty == null && r.company_qty > 0);
+  return rows;
+}
+const SHOW_FILTER_LABEL = { all: "all", mismatch: "mismatches", aeo_mismatch: "aeo-vs-company-mismatches", flagged: "flagged", head: "head-differs", nohead: "head-not-reported" };
 async function fetchComparisonRows(fd, productId){
   const from = fd.get("from"), to = fd.get("to"), filter = fd.get("filter"), g = readGeo();
   const out = [];
@@ -774,10 +784,7 @@ async function fetchComparisonRows(fd, productId){
   const schoolById = Object.fromEntries(cache.schools.map(x => [x.id, x]));
   const productById = Object.fromEntries(cache.products.map(x => [x.id, x]));
   let rows = out.map(r => ({ ...r, school: schoolById[r.school_id], product: productById[r.product_id] })).filter(r => geoMatch(r.school, g));
-  if(filter === "mismatch") rows = rows.filter(r => Number(r.difference) !== 0 || r.remarks || headDiffers(r));
-  if(filter === "flagged") rows = rows.filter(r => r.aeo_flag);
-  if(filter === "head") rows = rows.filter(headDiffers);
-  if(filter === "nohead") rows = rows.filter(r => r.head_qty == null && r.company_qty > 0);
+  rows = applyShowFilter(rows, filter);
   rows.sort((a, b) => a.delivery_date !== b.delivery_date ? (a.delivery_date < b.delivery_date ? 1 : -1) : (a.school?.emis_code || "").localeCompare(b.school?.emis_code || ""));
   return rows;
 }
@@ -785,13 +792,16 @@ async function downloadComparison(issuesOnly){
   const fd0 = new FormData(document.getElementById("filterForm"));
   let all;
   try{
-    const sel = (document.getElementById("dlProduct") || {}).value || "";
-    all = sel === "" ? (window.lastComparisonRows || []) : await fetchComparisonRows(fd0, dlProductId(fd0));
+    // Always read the filters as they are on screen now (not the rows of the last "Apply filter" click).
+    all = await fetchComparisonRows(fd0, dlProductId(fd0));
   }catch(err){ toast(`Download failed: ${(err && err.message) || "unknown error"}`, "bad"); return; }
   const aeoCo = issuesOnly === "aeo_company";
   // Invoice numbers are compared ignoring case/spaces/symbols in the database, so inv / Inv / INV already count as the same.
   const isIssue = r => r.status !== "Matched" || !!r.remarks || headDiffers(r);
-  const rows = aeoCo ? all.filter(r => r.status !== "Matched") : issuesOnly ? all.filter(isIssue) : all;
+  // "Show only" already narrowed the rows; only add the download kind's own filter when "Show only" is "All rows",
+  // otherwise the two filters stack and drop rows (e.g. "Head teacher differs" + "AEO vs Company" gave an empty file).
+  const showFilter = fd0.get("filter") || "all";
+  const rows = showFilter !== "all" ? all : aeoCo ? all.filter(r => r.status !== "Matched") : issuesOnly ? all.filter(isIssue) : all;
   if(!rows.length){ toast(issuesOnly ? "No issues found for the current filters and period." : "Nothing to download - apply the filters first.", "bad"); return; }
   try{
     const markazName = id => cache.markaz.find(m => m.id === id);
@@ -845,7 +855,7 @@ async function downloadComparison(issuesOnly){
     ss["!cols"] = [{ wch: 52 }, { wch: 28 }];
     XLSX.utils.book_append_sheet(wb, ss, "Summary");
     const p = { from: fd0.get("from"), to: fd0.get("to") };
-    XLSX.writeFile(wb, `company-vs-aeo-vs-head-teacher_${aeoCo ? "aeo-vs-company-mismatches" : issuesOnly ? "issues" : "all"}_${dlProductLabel(dlProductId(fd0))}_${p.from || "all"}_to_${p.to || "all"}.xlsx`);
+    XLSX.writeFile(wb, `company-vs-aeo-vs-head-teacher_${showFilter !== "all" ? "filter-" + (SHOW_FILTER_LABEL[showFilter] || showFilter) : aeoCo ? "aeo-vs-company-mismatches" : issuesOnly ? "issues" : "all"}_${dlProductLabel(dlProductId(fd0))}_${p.from || "all"}_to_${p.to || "all"}.xlsx`);
     toast(`Downloaded ${rows.length} row(s).`);
   }catch(err){
     console.error("[SMP] comparison download failed:", err && err.message);
@@ -1063,10 +1073,7 @@ async function loadComparison(fd){
     else if(selDistrict) rows = rows.filter(r => markazById[r.school?.markaz_id]?.district === selDistrict);
     if(selWing) rows = rows.filter(r => r.school?.wing === selWing);
   }
-  if(filter === "mismatch") rows = rows.filter(r => Number(r.difference) !== 0 || r.remarks || headDiffers(r));
-  if(filter === "flagged") rows = rows.filter(r => r.aeo_flag);
-  if(filter === "head") rows = rows.filter(headDiffers);
-  if(filter === "nohead") rows = rows.filter(r => r.head_qty == null && r.company_qty > 0);
+  rows = applyShowFilter(rows, filter);
 
   // date desc, EMIS asc within date - same convention as Inventory Received.
   rows.sort((a, b) => {
