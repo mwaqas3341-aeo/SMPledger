@@ -103,7 +103,7 @@ begin
          'To: ' || coalesce(per.an, 'AEO') || ' – Markaz: ' || coalesce(per.mk, '-') || E'\n' ||
          'Date: ' || v_today || E'\n\n' ||
          case p_kind
-           when 'inventory' then 'The inventory entered by you in SMP Ledger does not match what the head teachers have reported on the SMP app (' || per.n || ' entries). Please get the head teachers to rectify their SMP data. If your own entry is wrong, correct it in SMP Ledger. These mismatches are being reported to the officials for rectification of the head teacher data.'
+           when 'inventory' then 'The inventory entered by you in SMP Ledger does not match what the head teachers have reported on the SMP app (' || per.n || ' entries). Please get the head teachers to rectify their SMP data. If your own entry is wrong, correct it in SMP Ledger. Please rectify the issue and report to the officials for rectification of the head teacher data.'
            else 'The consumption entered by you in SMP Ledger does not match what the head teachers have reported on the SMP app (' || per.n || ' entries). Please get it rectified: head teachers should correct the SMP app, or correct your entry here if it is wrong.'
          end || E'\n\n' ||
          case when length(t.body) > 2800 then left(t.body, 2800) || E'\n… more entries are in the Excel file' else t.body end ||
