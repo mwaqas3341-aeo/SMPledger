@@ -506,10 +506,7 @@ async function loadHeadDiff(){
   try{
     const out = [];
     for(let start = 0; ; start += 1000){
-      const { data, error } = await sb.from("v_three_way_engine")
-        .select("school_id, product_id, product_name, delivery_date, status, head_invoice, head_qty, aeo_invoice, aeo_qty, detected_error")
-        .in("status", ["Quantity Mismatch", "Head Teacher Invoice Error"]).gt("aeo_qty", 0).gt("head_qty", 0)
-        .order("delivery_date", { ascending: false }).range(start, start + 999);
+      const { data, error } = await sb.rpc("fn_head_differences").range(start, start + 999);
       if(error) throw error;
       out.push(...(data || []));
       if(!data || data.length < 1000) break;
