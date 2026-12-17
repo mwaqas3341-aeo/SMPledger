@@ -11,6 +11,7 @@
 <script src="assets/email-prompt.js?v=20261018a"></script>
 <script src="assets/session-policy.js?v=20261031c"></script>
 <script src="assets/period-lock.js?v=20261022a"></script>
+<script src="assets/wa-rectify.js?v=20261217a"></script>
 <script src="assets/config.js?v=20261015a"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
@@ -397,6 +398,15 @@ function renderHeadIssues(){
     btn.disabled = !applicable;
     btn.textContent = applicable ? `Update from head teacher (${applicable})` : "Update from head teacher";
     btn.onclick = () => applyHead(applicableIds, noReport);
+    const waBtn = document.getElementById("headIssuesWa");
+    if(waBtn){
+      waBtn.style.display = ["admin", "super_admin"].includes(currentProfile.role) ? "" : "none";
+      waBtn.disabled = !headIssueRows.length;
+      waBtn.onclick = () => window.waRectify.open({ kind: "consumption", rows: headIssueRows.map(r => ({
+        school_id: r.school_id, product: r.product?.product_name || "", dt: String(r.cons_date).split("-").reverse().join("-"),
+        aeo_qty: r.aeo_qty == null ? null : Number(r.aeo_qty), head_qty: r.head_qty == null ? null : Number(r.head_qty),
+        issue: r.issue === "head_missing" || r.issue === "aeo_missing" ? r.issue : "qty_differs" })) });
+    }
     document.getElementById("headIssuesDl").onclick = () => {
       const dmy = d => { const q = String(d).split("-"); return q.length === 3 ? `${q[2]}-${q[1]}-${q[0]}` : d; };
       const mkById = Object.fromEntries(cache.markaz.map(m => [m.id, m]));
@@ -475,7 +485,8 @@ async function renderConsumption(){
       <p class="sub">Consumption reported by head teachers on the SMP portal that differs from, or is missing in, the figures recorded here. Matching entries are not listed. An entry leaves this list by itself once the two figures agree.</p>
       <div class="actions-row" style="margin-bottom:8px;">
         <button class="btn-primary" type="button" id="headApplyBtn">Update from head teacher</button>
-        <button class="btn-export" type="button" id="headIssuesDl">Download Excel</button> <span class="sub" id="headIssuesCount"></span></div>
+        <button class="btn-export" type="button" id="headIssuesDl">Download Excel</button>
+        <button class="btn-export" type="button" id="headIssuesWa" style="display:none;">Send to AEO (WhatsApp)</button> <span class="sub" id="headIssuesCount"></span></div>
       <p class="sub" id="headSyncInfo"></p>
       <p class="sub">"Update from head teacher" records the quantity the head teacher reported on SMP, only where one was reported, and also corrects entries in a locked period. Where the head teacher has reported nothing, your figure is kept and is never changed to zero.</p>
       <div class="table-wrap" style="max-height:340px;overflow:auto;"><table id="headIssuesTable"><thead><tr>

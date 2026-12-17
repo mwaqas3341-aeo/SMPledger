@@ -11,6 +11,7 @@
 <script src="assets/email-prompt.js?v=20261018a"></script>
 <script src="assets/session-policy.js?v=20261031c"></script>
 <script src="assets/period-lock.js?v=20261022a"></script>
+<script src="assets/wa-rectify.js?v=20261217a"></script>
 <script src="assets/config.js?v=20261017a"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
@@ -376,12 +377,23 @@ async function renderMyReceiptsBody(visibleSchoolIds){
     <div class="card cx" id="headInvCard">
       <h3>Inventory entered by AEO but not reported by head teacher on SMP</h3>
       <p class="sub">Deliveries recorded here that the head teacher has not yet entered as received on the SMP app. Head teachers should be asked to add them. An entry leaves this list by itself once it appears on SMP.</p>
-      <div class="actions-row" style="margin-bottom:8px;"><button class="btn-export" type="button" id="headInvDl">Download Excel</button> <span class="sub" id="headInvCount"></span></div>
+      <div class="actions-row" style="margin-bottom:8px;"><button class="btn-export" type="button" id="headInvDl">Download Excel</button>
+        <button class="btn-export" type="button" id="headInvWa" style="display:none;">Send to AEO (WhatsApp)</button> <span class="sub" id="headInvCount"></span></div>
       <p class="sub" id="headInvSync"></p>
       <p class="sub" style="background:#eff6ff;border-radius:8px;padding:8px 12px;"><b>Note:</b> Inventory issued up to 16 October is not displayed because each school's overall totals (company, AEO and head teacher) were matched. Entries already settled or corrected by an admin or by the system, and entries the head teacher reported under a different invoice number, are not listed here either (see the Auto-settlement report for those).</p>
       <div class="table-wrap" style="max-height:340px;overflow:auto;"><table id="headInvTable"><thead><tr>
         <th>Date</th><th>Markaz</th><th>EMIS</th><th>School</th><th>Product</th><th>Qty (AEO)</th><th>Invoice #</th><th>Remarks</th>
       </tr></thead><tbody><tr><td colspan="8" style="color:var(--ink-soft)">Loading…</td></tr></tbody></table></div>
+    </div>
+
+    <div class="card cx" id="headDiffCard" style="display:none;">
+      <h3>Head teacher inventory differs from AEO entry (quantity or invoice number)</h3>
+      <p class="sub">Deliveries where the head teacher reported on the SMP app, but the quantity or the invoice number is not the same as what the AEO entered. The head teacher's SMP record needs rectification and is reported to the officials. Entries leave this list by themselves once they match.</p>
+      <div class="actions-row" style="margin-bottom:8px;"><button class="btn-export" type="button" id="headDiffDl">Download Excel</button>
+        <button class="btn-export" type="button" id="headDiffWa" style="display:none;">Send to AEO (WhatsApp)</button> <span class="sub" id="headDiffCount"></span></div>
+      <div class="table-wrap" style="max-height:340px;overflow:auto;"><table id="headDiffTable"><thead><tr>
+        <th>Date</th><th>Markaz</th><th>EMIS</th><th>School</th><th>Product</th><th>AEO qty</th><th>Head teacher qty</th><th>AEO invoice #</th><th>Head teacher invoice #</th><th>Issue</th>
+      </tr></thead><tbody><tr><td colspan="10" style="color:var(--ink-soft)">Loading…</td></tr></tbody></table></div>
     </div>
 
     <div class="card cx" id="rcHistCard">
@@ -412,18 +424,21 @@ async function renderMyReceiptsBody(visibleSchoolIds){
     document.getElementById("rcHistCard")._cxSet?.(false);
     renderReceiptRows(visibleSchoolIds);               // uses the entries already loaded - no reload
     renderHeadInv();
+    renderHeadDiff();
   });
   document.getElementById("rcDlShown").addEventListener("click", () => downloadReceiptHistory(false));
   document.getElementById("rcDlAll").addEventListener("click", () => downloadReceiptHistory(true));
   // Add inventory: open for people with one or two markaz, minimized for three or more. The lists start minimized.
   makeCollapsible(document.getElementById("rcHistCard"), true);
   makeCollapsible(document.getElementById("headInvCard"), true);
+  makeCollapsible(document.getElementById("headDiffCard"), true);
   await loadReceiptsTable(visibleSchoolIds);
   loadHeadInv(visibleSchoolIds);
+  loadHeadDiff();
 }
 
 // ---- AEO-entered inventory that the head teacher has not reported on SMP ----
-let headInvAll = [], headInvRows = [];
+let headInvAll = [], headInvRows = [], headDiffAll = [], headDiffRows = [];
 const HEAD_INV_CUTOFF = "2026-10-16";
 const normInv = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/O/g, "0");   // same rule as fn_norm_invoice
 async function loadHeadInv(schoolIds){
@@ -482,6 +497,74 @@ async function loadHeadInv(schoolIds){
     if(el) el.textContent = "Could not load this list right now (" + ((e && e.message) || "unknown error") + "). Please reload the page; if it persists, tell the Admin.";
   }
 }
+
+// ---- Head teacher record differs from the AEO entry (quantity or invoice number) ----
+const dmyOf = d => { const q = String(d || "").slice(0, 10).split("-"); return q.length === 3 ? `${q[2]}-${q[1]}-${q[0]}` : ""; };
+async function loadHeadDiff(){
+  const card = document.getElementById("headDiffCard");
+  if(!card) return;
+  try{
+    const out = [];
+    for(let start = 0; ; start += 1000){
+      const { data, error } = await sb.from("v_three_way_engine")
+        .select("school_id, product_id, product_name, delivery_date, status, head_invoice, head_qty, aeo_invoice, aeo_qty, detected_error")
+        .in("status", ["Quantity Mismatch", "Head Teacher Invoice Error"]).gt("aeo_qty", 0).gt("head_qty", 0)
+        .order("delivery_date", { ascending: false }).range(start, start + 999);
+      if(error) throw error;
+      out.push(...(data || []));
+      if(!data || data.length < 1000) break;
+    }
+    const sById = Object.fromEntries(cache.schools.map(x => [x.id, x]));
+    headDiffAll = out.filter(r => sById[r.school_id]).map(r => ({ ...r, school: sById[r.school_id], issue: r.status === "Quantity Mismatch" ? "qty_differs" : "invoice_differs" }));
+    card.style.display = "";
+    renderHeadDiff();
+  }catch(e){
+    card.style.display = "";
+    document.getElementById("headDiffCount").textContent = "Could not load this list right now (" + ((e && e.message) || "unknown error") + ").";
+  }
+}
+function renderHeadDiff(){
+  const card = document.getElementById("headDiffCard");
+  if(!card || !card._cxSet) return;
+  const ids = new Set(lastVisibleSchoolIds);
+  headDiffRows = headDiffAll.filter(r => ids.has(r.school_id) && (!receiptFilter.product || r.product_id === receiptFilter.product)
+    && (!receiptFilter.from || r.delivery_date >= receiptFilter.from) && (!receiptFilter.to || r.delivery_date <= receiptFilter.to)
+    && (!receiptFilter.date || r.delivery_date === receiptFilter.date));
+  const mkName = r => cache.markaz.find(m => m.id === r.school.markaz_id)?.name || "—";
+  const why = r => r.issue === "qty_differs" ? "Quantity differs" : "Invoice number differs" + (r.detected_error ? " (" + r.detected_error + ")" : "");
+  document.getElementById("headDiffCount").textContent = headDiffRows.length + " entr" + (headDiffRows.length === 1 ? "y" : "ies") + " differ";
+  document.querySelector("#headDiffTable tbody").innerHTML = headDiffRows.length ? headDiffRows.map(r => `<tr>
+    <td>${fmtDate(r.delivery_date)}</td><td>${esc(mkName(r))}</td><td>${esc(r.school.emis_code)}</td><td>${esc(r.school.school_name)}</td><td>${esc(r.product_name)}</td>
+    <td>${Number(r.aeo_qty)}</td><td>${Number(r.head_qty)}</td><td>${esc(r.aeo_invoice || "")}</td><td>${esc(r.head_invoice || "")}</td><td>${esc(why(r))}</td></tr>`).join("")
+    : `<tr><td colspan="10" style="color:var(--ink-soft)">No differences for this selection.</td></tr>`;
+  document.getElementById("headDiffDl").onclick = () => {
+    if(!headDiffRows.length){ toast("Nothing to download for this selection.", "bad"); return; }
+    const header = ["Date","Markaz","EMIS Code","School","Product","AEO qty","Head teacher qty","AEO invoice #","Head teacher invoice #","Issue"];
+    const body = headDiffRows.map(r => [dmyOf(r.delivery_date), mkName(r), r.school.emis_code, r.school.school_name, r.product_name, Number(r.aeo_qty), Number(r.head_qty), r.aeo_invoice || "", r.head_invoice || "", why(r)]);
+    const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet([header, ...body]);
+    ws["!cols"] = [12,20,12,34,12,10,14,20,22,36].map(w => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, ws, "Head teacher differs");
+    XLSX.writeFile(wb, `inventory-head-teacher-differs_${new Date().toISOString().slice(0,10)}.xlsx`);
+  };
+  wireInvWaButtons();
+}
+// One combined message per AEO (not reported + quantity/invoice differs) for what the admin currently sees on both lists. Manual only.
+function wireInvWaButtons(){
+  const isAdm = ["admin", "super_admin"].includes(currentProfile.role);
+  const rows = () => [
+    ...headInvRows.map(r => ({ school_id: r.school_id, product: r.product?.product_name || "", dt: dmyOf(r.delivery_date || r.invoice_date), aeo_invoice: r.aeo_invoice_number || r.invoice_number || "", aeo_qty: Number(r.aeo_qty), issue: "not_reported" })),
+    ...headDiffRows.map(r => ({ school_id: r.school_id, product: r.product_name || "", dt: dmyOf(r.delivery_date), aeo_invoice: r.aeo_invoice || "", aeo_qty: Number(r.aeo_qty), head_invoice: r.head_invoice || "", head_qty: Number(r.head_qty), issue: r.issue })),
+  ];
+  for(const id of ["headInvWa", "headDiffWa"]){
+    const b = document.getElementById(id);
+    if(!b) continue;
+    b.style.display = isAdm ? "" : "none";
+    b.disabled = !(headInvRows.length + headDiffRows.length);
+    b.title = "Sends one WhatsApp message + Excel to each AEO covering both lists below (as filtered). Nothing is sent until you confirm.";
+    b.onclick = () => window.waRectify.open({ kind: "inventory", rows: rows() });
+  }
+}
+
 function renderHeadInv(){
   const card = document.getElementById("headInvCard");
   if(!card || !card._cxSet) return;
@@ -491,6 +574,7 @@ function renderHeadInv(){
     && (!receiptFilter.from || dOf(r) >= receiptFilter.from) && (!receiptFilter.to || dOf(r) <= receiptFilter.to)
     && (!receiptFilter.date || dOf(r) === receiptFilter.date));
   const ask = "Head teacher needs to add this inventory (receipt) on the SMP app.";
+  wireInvWaButtons();
   document.getElementById("headInvCount").textContent = headInvRows.length + " entr" + (headInvRows.length === 1 ? "y" : "ies") + " not on SMP";
   document.querySelector("#headInvTable tbody").innerHTML = headInvRows.length ? headInvRows.map(r => `<tr>
     <td>${fmtDate(dOf(r))}</td><td>${esc(cache.markaz.find(m => m.id === r.school.markaz_id)?.name || "—")}</td><td>${esc(r.school.emis_code)}</td>
