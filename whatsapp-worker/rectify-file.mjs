@@ -19,24 +19,26 @@ export async function rectifyFileTick({ db, log, getSock, isConnected }) {
       await sleep(rand(job.j_min_gap, job.j_max_gap));
       const sock = getSock();
       // Individual numbers: check the number is on WhatsApp first; if not, fail for good (no retries, no wasted budget).
-      const jid = `${job.j_phone}@s.whatsapp.net`;
-      const res = await sock.onWhatsApp(jid);
+      const isGroup = job.j_phone.endsWith('@g.us');
+      const jid = isGroup ? job.j_phone : `${job.j_phone}@s.whatsapp.net`;
+      const res = isGroup ? [{ exists: true, jid }] : await sock.onWhatsApp(jid);
       if (!res?.[0]?.exists) {
         await db.rpc('fn_wa_rectify_report_result', { p_id: job.j_id, p_ok: false, p_error: 'This number is not on WhatsApp', p_permanent: true });
         log.warn({ id: job.j_id }, 'rectify: number not on WhatsApp');
         return;
       }
-      const sent = await sock.sendMessage(res[0].jid || jid, { text: job.j_text });
+      let sent = isGroup ? null : await sock.sendMessage(res[0].jid || jid, { text: job.j_text });
       if (job.j_rows?.length && job.j_columns?.length) {
         await sleep(rand(3, 8));
         // Yellow = quantity / invoice differs, red = AEO entered but the head teacher has not reported.
         const buf = buildXlsx('To rectify', job.j_columns, job.j_rows, (r, i) => (i === 10 ? (String(r[10]).startsWith('Not reported') || String(r[10]).includes('has not') ? 3 : 2) : 0));
-        await sock.sendMessage(res[0].jid || jid, {
+        const doc = await sock.sendMessage(res[0].jid || jid, {
           document: buf,
           mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           fileName: job.j_file_name || 'SMP-rectification.xlsx',
-          caption: 'SMP entries to rectify (Excel)',
+          caption: isGroup ? job.j_text : 'SMP entries to rectify (Excel)',
         });
+        sent = sent || doc;
       }
       await db.rpc('fn_wa_rectify_report_result', { p_id: job.j_id, p_ok: true, p_provider_id: sent?.key?.id });
       log.info({ id: job.j_id }, 'rectify message sent');

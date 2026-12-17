@@ -11,6 +11,7 @@ import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import QRCode from 'qrcode';
 import { smpFileTick } from './smp-file.mjs';   // automatic "missing consumption on SMP" Excel report
+import { rectifyFileTick } from './rectify-file.mjs';   // "Send to AEO" messages
 import { invFileTick } from './inv-file.mjs';   // automatic "inventory position" Excel report (when all schools have entered consumption)
 
 const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
@@ -351,3 +352,4 @@ setInterval(tick, 60 * 1000);
 setInterval(collectTick, 60 * 1000);
 setInterval(() => smpFileTick({ db, log, getSock: () => sock, isConnected: () => connected }), 60 * 1000);
 setInterval(() => invFileTick({ db, log, getSock: () => sock, isConnected: () => connected }), 60 * 1000);
+setInterval(() => rectifyFileTick({ db, log, getSock: () => sock, isConnected: () => connected }), 60 * 1000);
