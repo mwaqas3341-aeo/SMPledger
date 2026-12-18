@@ -503,6 +503,7 @@ const dmyOf = d => { const q = String(d || "").slice(0, 10).split("-"); return q
 async function loadHeadDiff(){
   const card = document.getElementById("headDiffCard");
   if(!card) return;
+  if(!["admin", "super_admin"].includes(currentProfile.role)) return;   // the comparison engine view is admin-only; the card stays hidden for other roles
   try{
     const out = [];
     for(let start = 0; ; start += 1000){
